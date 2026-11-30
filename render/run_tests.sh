@@ -29,11 +29,12 @@ run() { # label cmd...
 run keepalive        bash -c 'cd "$1" && python3 -m unittest test_keepalive' _ "$HERE"
 run supervisor       bash "$HERE/test_scripts.sh"
 run trigger-and-net  bash "$HERE/test_trigger_render.sh"
+run trigger-render-py bash -c 'cd "$1" && python3 -m unittest test_trigger_render' _ "$HERE"
 
 printf '\n'
 if [ "$failed" -gt 0 ]; then
-  printf '%s of 3 suites FAILED\n' "$failed"
+  printf '%s of 4 suites FAILED\n' "$failed"
   exit 1
 fi
-printf 'all 3 suites passed\n'
+printf 'all 4 suites passed\n'
 exit 0

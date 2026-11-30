@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""Mac-side entry point for the Render tunnel.
+"""Cross-platform entry point for the Render tunnel.
 
-    ./render/trigger_render.py && ./run_github.sh
+    macOS/Linux:  ./render/trigger_render.py && ./run_github.sh
+    Windows:      python render\\trigger_render.py
+
+On Windows, DNS pinning needs an elevated (Administrator) terminal; without it
+the tunnel still works and the line to add is printed instead. Windows uses
+`github_run/cloudflare.bat` for the tunnel command.
 
 What it does, in order:
   1. syncs the local checkout to the push branch
@@ -36,6 +41,7 @@ is only a bash-shaped wrapper around ping and the hosts file, both of which
 this file does directly (the way trigger_run.py already does). Stdlib only.
 """
 
+import ctypes
 import json
 import os
 import re
@@ -54,6 +60,16 @@ from typing import Optional
 SCRIPT_PATH = Path(__file__).resolve()
 HERE = SCRIPT_PATH.parent
 REPO_ROOT = HERE.parent
+
+# Platform switch. Kept module-level so the tests can flip it and exercise the
+# Windows branches on a POSIX host.
+IS_WINDOWS = os.name == "nt"
+IS_MACOS = sys.platform == "darwin"
+
+# subprocess only defines these on Windows; the fallbacks are their documented
+# values, so spawn_kwargs() stays testable on a POSIX host.
+CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 
 # Must agree with `name:` in render.yaml. Pinned by a test, because a mismatch
 # here is a silent 404 rather than an error: Render answers an unknown service
@@ -105,20 +121,68 @@ def die(message: str) -> "None":
     raise SystemExit(1)
 
 
-def run(cmd: list, cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
-    """Run a command. Never raises, never prints, never checks for us."""
+def run(
+    cmd: list,
+    cwd: Optional[Path] = None,
+    encoding: Optional[str] = "utf-8",
+    timeout: Optional[float] = None,
+) -> subprocess.CompletedProcess:
+    """Run a command. Never raises, never prints, never checks for us.
+
+    `encoding=None` keeps the locale's code page, which is what ping needs on
+    Windows: its output is in the OEM code page, not UTF-8.
+    """
     try:
         return subprocess.run(
             cmd,
             cwd=str(cwd) if cwd else None,
             capture_output=True,
             text=True,
-            encoding="utf-8",
+            encoding=encoding,
             errors="replace",
             check=False,
+            timeout=timeout,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return subprocess.CompletedProcess(cmd, 127, "", "")
+
+
+def spawn_kwargs() -> dict:
+    """Popen options that let a child outlive the parent's terminal.
+
+    POSIX gets setsid(). Windows ignores start_new_session entirely, so it
+    needs DETACHED_PROCESS; otherwise Ctrl+C or closing the console takes the
+    tunnel and the keepalive down with it.
+    """
+    if IS_WINDOWS:
+        return {"creationflags": CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS}
+    return {"start_new_session": True}
+
+
+def default_hosts_file() -> str:
+    """The system hosts file for this platform."""
+    if IS_WINDOWS:
+        return os.path.join(
+            os.environ.get("SystemRoot", r"C:\Windows"),
+            "System32",
+            "drivers",
+            "etc",
+            "hosts",
+        )
+    return "/etc/hosts"
+
+
+def is_admin() -> bool:
+    """True when this process can write the system hosts file."""
+    if IS_WINDOWS:
+        try:
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except (AttributeError, OSError):
+            return False
+    try:
+        return os.geteuid() == 0
+    except AttributeError:
+        return False
 
 
 def port_open(port: int) -> bool:
@@ -131,9 +195,15 @@ def port_open(port: int) -> bool:
 
 
 def pid_alive(pid: int) -> bool:
-    """`kill -0`: an existence check that sends nothing."""
+    """`kill -0`: an existence check that sends nothing.
+
+    Windows is special: os.kill(pid, 0) calls TerminateProcess, so using it as
+    a probe would kill the very tunnel the keepalive is watching.
+    """
     if pid <= 0:
         return False
+    if IS_WINDOWS:
+        return _windows_pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -143,6 +213,101 @@ def pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def _configure_kernel32(kernel32) -> None:
+    """Pin pointer-sized HANDLE types; ctypes defaults to 32-bit c_int.
+
+    Without this, OpenProcess's return value can be truncated on 64-bit
+    Windows, so CloseHandle / GetExitCodeProcess would see a bogus handle.
+    """
+    kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.GetExitCodeProcess.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_ulong),
+    ]
+    kernel32.GetExitCodeProcess.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    kernel32.GetLastError.restype = ctypes.c_ulong
+
+
+def _windows_pid_alive(pid: int, kernel32=None) -> bool:
+    """OpenProcess-based existence check; never terminates the target.
+
+    kernel32 is injectable so the tests can exercise this branch without a
+    Windows host.
+    """
+    if kernel32 is None:
+        kernel32 = ctypes.windll.kernel32
+    _configure_kernel32(kernel32)
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # A protected process still exists; anything else is a dead pid.
+        return kernel32.GetLastError() == ERROR_ACCESS_DENIED
+    try:
+        exit_code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return True
+        return exit_code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def stray_tunnel_command(port: int) -> list:
+    """Command that stops any leftover `cloudflared access tcp` on `port`.
+
+    pkill does not exist on Windows. taskkill cannot filter by command line, so
+    the Windows branch asks PowerShell for the matching process instead of
+    killing every cloudflared on the machine.
+    """
+    if IS_WINDOWS:
+        pattern = f"access tcp --url tcp://0.0.0.0:{port}"
+        script = (
+            "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" "
+            f"| Where-Object {{ $_.CommandLine -like '*{pattern}*' }} "
+            "| ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"
+        )
+        return ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
+    return ["pkill", "-f", f"cloudflared.*access tcp --url tcp://.*:{port}"]
+
+
+def ping_command(ip: str, count: int, timeout_sec: int) -> list:
+    """The platform's ping invocation.
+
+    Windows uses -n / -w (milliseconds); macOS uses -c / -W (milliseconds);
+    Linux uses -c / -W (seconds).
+    """
+    if IS_WINDOWS:
+        return ["ping", "-n", str(count), "-w", str(timeout_sec * 1000), ip]
+    if IS_MACOS:
+        return ["ping", "-c", str(count), "-W", str(timeout_sec * 1000), ip]
+    return ["ping", "-c", str(count), "-W", str(timeout_sec), ip]
+
+
+def parse_ping_ms(output: str) -> Optional[float]:
+    """Average RTT from ping's output, or None when nothing parsed.
+
+    macOS spells the summary `round-trip`, Linux `rtt`. Windows has no summary
+    line; it prints `time=3ms` per reply, localized (e.g. `时间=3ms`).
+    """
+    if IS_WINDOWS:
+        times = re.findall(r"(?:time|时间)\s*[=<]\s*(\d+)\s*ms", output, re.IGNORECASE)
+        if not times:
+            return None
+        return sum(int(value) for value in times) / len(times)
+    match = re.search(r"(?:rtt|round-trip)[^=]*=\s*[\d.]+/([\d.]+)/", output)
+    if not match:
+        return None
+    try:
+        return float(match.group(1))
+    except ValueError:
+        return None
 
 
 # --------------------------------------------------------------------------- #
@@ -163,7 +328,7 @@ class RenderTunnel:
         self.start_timeout = env_int("START_TIMEOUT", 20)
         self.keepalive_interval = env_int("KEEPALIVE_INTERVAL", 180)
         # Pinning (net.sh's knobs).
-        self.hosts_file = env_str("HOSTS_FILE", "/etc/hosts")
+        self.hosts_file = env_str("HOSTS_FILE", default_hosts_file())
         self.edge_ips = env_str("CF_EDGE_IPS", DEFAULT_EDGE_IPS).split()
         self.ping_count = env_int("PING_COUNT", 5)
         self.ping_timeout_sec = env_int("PING_TIMEOUT_SEC", 2)
@@ -269,7 +434,15 @@ class RenderTunnel:
         return f"--hostname {host}" in result.stdout
 
     def checkout_info_file(self) -> None:
-        self.git("checkout", self.branch, "--", f"{self.info_dir}/cloudflare.sh")
+        # Both are committed together; Windows runs the .bat, so checking out
+        # only the .sh would leave its tunnel command stale.
+        self.git(
+            "checkout",
+            self.branch,
+            "--",
+            f"{self.info_dir}/cloudflare.sh",
+            f"{self.info_dir}/cloudflare.bat",
+        )
 
     # -- tunnel-info file --------------------------------------------------- #
 
@@ -286,8 +459,16 @@ class RenderTunnel:
         try:
             info_dir = Path(self.info_dir)
             info_dir.mkdir(parents=True, exist_ok=True)
-            (info_dir / "cloudflare.sh").write_text(line, encoding="utf-8")
-            (info_dir / "cloudflare.bat").write_text(line, encoding="utf-8")
+            # Keep each consumer's native line ending regardless of host: a
+            # CRLF in a sourced .sh breaks bash, and cmd.exe expects CRLF.
+            with open(
+                info_dir / "cloudflare.sh", "w", encoding="utf-8", newline="\n"
+            ) as handle:
+                handle.write(line)
+            with open(
+                info_dir / "cloudflare.bat", "w", encoding="utf-8", newline="\r\n"
+            ) as handle:
+                handle.write(line)
         except OSError:
             return False
         return True
@@ -295,50 +476,45 @@ class RenderTunnel:
     # -- LAN address -------------------------------------------------------- #
 
     def lan_ip(self) -> str:
-        """The address other machines on the LAN should use for this Mac.
+        """The address other machines on the LAN should use for this machine.
 
         That is the proxy-server field on their side. Override with
         TCPUDP_LAN_IP. Falls back to 127.0.0.1 when no address can be found,
         which simply means "this machine only".
+
+        A UDP connect picks the interface the default route would use without
+        sending a packet. Unlike `route -n get default` / `ipconfig getifaddr`,
+        it works on macOS, Linux and Windows alike.
         """
         override = os.environ.get("TCPUDP_LAN_IP")
         if override:
             return override
-
-        interface = ""
-        default_route = run(["route", "-n", "get", "default"])
-        if default_route.returncode == 0:
-            for line in default_route.stdout.splitlines():
-                if "interface:" in line:
-                    fields = line.split()
-                    if len(fields) >= 2:
-                        interface = fields[1]
-                    break
-        if not interface:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("8.8.8.8", 80))
+                return probe.getsockname()[0]
+        except OSError:
             return "127.0.0.1"
-        addr = run(["ipconfig", "getifaddr", interface])
-        return addr.stdout.strip() if addr.returncode == 0 and addr.stdout.strip() else "127.0.0.1"
 
     # -- DNS pinning (was net.sh) ------------------------------------------- #
 
     def ping_avg(self, ip: str) -> Optional[float]:
         """Average RTT in ms for one candidate, or None if it does not answer.
 
-        macOS spells the summary `round-trip`, Linux `rtt`; both are accepted
-        and the avg is the second field. A missing `ping` is "unreachable",
-        exactly like net.sh's silent `2>/dev/null`.
+        The flags and the summary line differ per platform, so both live in
+        helpers. ping is not forced to UTF-8: Windows prints in the OEM code
+        page. A missing `ping` is "unreachable", exactly like net.sh's silent
+        `2>/dev/null`.
         """
-        cmd = ["ping", "-c", str(self.ping_count), "-W", str(self.ping_timeout_sec * 1000), ip]
-        result = run(cmd)
+        cmd = ping_command(ip, self.ping_count, self.ping_timeout_sec)
+        result = run(
+            cmd,
+            encoding=None,
+            timeout=self.ping_timeout_sec * self.ping_count + 5,
+        )
         if result.returncode != 0:
             return None
-        match = re.search(r"(?:rtt|round-trip)[^=]*=\s*[\d.]+/([\d.]+)/", result.stdout)
-        if not match:
-            return None
-        try:
-            return float(match.group(1))
-        except ValueError:
-            return None
+        return parse_ping_ms(result.stdout)
 
     def probe_best_edge_ip(self) -> Optional[str]:
         """The fastest reachable candidate IP, or None when none answer.
@@ -365,16 +541,29 @@ class RenderTunnel:
             return []
 
     def _install_hosts(self, text: str, append: bool) -> bool:
-        """Write (or append) the hosts file, using sudo only when needed.
+        """Write (or append) the hosts file, elevating only when needed.
 
         The privilege check lives here so the tests never need sudo and
         production still works. A silent failure here is the worst kind: the
         user would be told DNS is pinned while still getting the slow CN edge
         IP this whole step exists to avoid.
+
+        Windows has no sudo, and os.access() only checks the read-only flag
+        rather than the ACL, so it must test for Administrator instead.
         """
+        mode = "a" if append else "w"
+        if IS_WINDOWS:
+            if not is_admin():
+                return False
+            try:
+                with open(self.hosts_file, mode, encoding="utf-8") as handle:
+                    handle.write(text)
+                return True
+            except OSError:
+                return False
         if os.access(self.hosts_file, os.W_OK):
             try:
-                with open(self.hosts_file, "a" if append else "w", encoding="utf-8") as handle:
+                with open(self.hosts_file, mode, encoding="utf-8") as handle:
                     handle.write(text)
                 return True
             except OSError:
@@ -388,7 +577,7 @@ class RenderTunnel:
                 return False
             return result.returncode == 0
         try:  # no sudo: try anyway, so the diagnosis is a real permission error
-            with open(self.hosts_file, "a" if append else "w", encoding="utf-8") as handle:
+            with open(self.hosts_file, mode, encoding="utf-8") as handle:
                 handle.write(text)
             return True
         except OSError:
@@ -431,14 +620,9 @@ class RenderTunnel:
             # Absent: a plain append is enough and cannot disturb the rest.
             ok = self._install_hosts(replacement, append=True)
 
-        if not ok:
-            print(
-                f"pin_tunnel_hostname: could not write {self.hosts_file} (need sudo?)",
-                file=sys.stderr,
-                flush=True,
-            )
-            return ("", False)
-        return (f"{mode} {best_ip}", True)
+        # Report the intended line even when the write failed, so pin_dns can
+        # print exactly what the user needs to add.
+        return (f"{mode} {best_ip}", ok)
 
     def pin_dns(self, host: str) -> None:
         log("")
@@ -448,11 +632,18 @@ class RenderTunnel:
             # Not fatal - the tunnel works without it - but say so loudly,
             # because the consequence is exactly the slow edge IP this step
             # exists to avoid.
+            edge_ip = message.split()[-1] if message else "<edge-ip>"
             warn("DNS pinning FAILED. The client may be routed to a slow Cloudflare")
-            warn("edge IP. Re-run with sudo, or add the line by hand:")
-            warn(f"  echo '<edge-ip> {host}' | sudo tee -a {self.hosts_file}")
+            warn("edge IP.")
+            if IS_WINDOWS:
+                warn("Run from an elevated (Administrator) terminal, or add this")
+                warn(f"line to {self.hosts_file} by hand:")
+                warn(f"  {edge_ip} {host}")
+            else:
+                warn("Re-run with sudo, or add the line by hand:")
+                warn(f"  echo '{edge_ip} {host}' | sudo tee -a {self.hosts_file}")
         elif message.startswith("already-pinned"):
-            log("  /etc/hosts already correct")
+            log(f"  {self.hosts_file} already correct")
         elif message.startswith("pinned"):
             log(f"  Added {message} to {self.hosts_file}")
         elif message.startswith("fallback"):
@@ -466,7 +657,7 @@ class RenderTunnel:
         """Run `cloudflared access tcp` in the background, always restarted.
 
         The previous run's daemon is killed via the pidfile and any stray tunnel
-        matching our port is pkilled, so a fresh listener can bind. The listener
+        matching our port is stopped, so a fresh listener can bind. The listener
         is then probed for up to START_TIMEOUT half-seconds; a failure to come
         up is not fatal - cloudflared may still be registering with the edge -
         but it is reported together with the log path.
@@ -497,7 +688,7 @@ class RenderTunnel:
                 except (ValueError, OSError):
                     pass
 
-        stray = run(["pkill", "-f", f"cloudflared.*access tcp --url tcp://.*:{self.server_port}"])
+        stray = run(stray_tunnel_command(self.server_port))
         if stray.returncode == 0:
             killed = True
 
@@ -524,7 +715,8 @@ class RenderTunnel:
                     stdout=handle,
                     stderr=subprocess.STDOUT,
                     cwd=str(REPO_ROOT),
-                    start_new_session=True,  # nohup + `&`: it outlives this script
+                    # nohup + `&`: it outlives this script and its terminal.
+                    **spawn_kwargs(),
                 )
         except OSError:
             warn(f"could not start cloudflared; see {logfile}")
@@ -610,7 +802,7 @@ class RenderTunnel:
                     stdout=handle,
                     stderr=subprocess.STDOUT,
                     cwd=str(REPO_ROOT),
-                    start_new_session=True,
+                    **spawn_kwargs(),
                 )
         except OSError:
             warn(f"could not start keepalive; see {logfile}")
@@ -756,7 +948,7 @@ class RenderTunnel:
 
         log("")
         log("Proxy ready - point a browser or app at either address:")
-        log(f"  this Mac:       http://127.0.0.1:{self.server_port}")
+        log(f"  this machine:   http://127.0.0.1:{self.server_port}")
         log(f"  other machines: http://{self.lan_ip()}:{self.server_port}")
         log(f"  check:          curl -4 -x http://127.0.0.1:{self.server_port} https://ifconfig.me")
         return 0
