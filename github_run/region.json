@@ -1,11 +1,11 @@
 {
-  "ip": "20.109.86.231",
-  "city": "Boydton",
-  "region": "Virginia",
+  "ip": "48.221.154.50",
+  "city": "San Antonio",
+  "region": "Texas",
   "country": "US",
-  "loc": "36.6676,-78.3875",
+  "loc": "29.4241,-98.4936",
   "org": "AS8075 Microsoft Corporation",
-  "postal": "23917",
-  "timezone": "America/New_York",
+  "postal": "78205",
+  "timezone": "America/Chicago",
   "readme": "https://ipinfo.io/missingauth"
 }

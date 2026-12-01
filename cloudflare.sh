@@ -1,1 +1,1 @@
-cloudflared access tcp --url tcp://localhost:7001 --hostname wallet-alt-loud-safely.trycloudflare.com
+cloudflared access tcp --url tcp://localhost:7001 --hostname harris-gamma-cost-narrow.trycloudflare.com
