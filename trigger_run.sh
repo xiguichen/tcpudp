@@ -17,6 +17,10 @@
 #   --check-region  Retry when the GitHub runner lands in a known-bad region.
 #                   Off by default: any runner region is accepted.
 #
+# The script re-triggers (up to MAX_RETRIES times) when the Action does not
+# publish an Auto-update commit before the timeout, so a failed or hung run
+# does not wedge the caller.
+#
 # After completion:
 #   ./run_github.sh    # start the client in GitHub-run mode
 #
@@ -92,18 +96,14 @@ while [ $ATTEMPT -lt $MAX_RETRIES ]; do
 
     START_TIME=$(date +%s)
     POLL_INTERVAL=10
+    RUN_COMPLETED=false
 
     while true; do
         ELAPSED=$(($(date +%s) - START_TIME))
         if [ "$ELAPSED" -gt "$TIMEOUT" ]; then
             echo ""
-            echo "ERROR: Timed out after ${TIMEOUT}s."
-            echo "The workflow may still be running. Check:"
-            echo "  https://github.com/xiguichen/tcpudp/actions"
-            echo ""
-            echo "To fetch results when it finishes:"
-            echo "  git pull origin run"
-            exit 1
+            echo "ERROR: Timed out after ${TIMEOUT}s. The workflow failed or hung."
+            break
         fi
 
         git fetch origin run 2>/dev/null
@@ -115,12 +115,18 @@ while [ $ATTEMPT -lt $MAX_RETRIES ]; do
         if [ "$REMOTE_HEAD" != "$PUSH_COMMIT" ] && echo "$REMOTE_MSG" | grep -q "Auto-update"; then
             echo ""
             echo "  GitHub Action completed!"
+            RUN_COMPLETED=true
             break
         fi
 
         echo -n "."
         sleep "$POLL_INTERVAL"
     done
+
+    if ! $RUN_COMPLETED; then
+        echo "  Re-triggering because the run did not complete (attempt $ATTEMPT/$MAX_RETRIES)..."
+        continue
+    fi
 
     # ---- Pull the results ----
     echo ""
@@ -158,11 +164,7 @@ done
 
 if ! $FOUND; then
     echo ""
-    if $CHECK_REGION; then
-        echo "ERROR: All $MAX_RETRIES attempts landed in bad regions. Giving up."
-    else
-        echo "ERROR: Could not get a usable run."
-    fi
+    echo "ERROR: Could not get a usable run after $MAX_RETRIES attempts (failed/timed-out runs or bad regions)."
     echo "Check: https://github.com/xiguichen/tcpudp/actions"
     exit 1
 fi

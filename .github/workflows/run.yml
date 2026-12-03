@@ -189,12 +189,51 @@ jobs:
     - name: Run Cloudflared
       if: env.SKIP != 'true'
       run: |
-        cloudflared tunnel --url tcp://localhost:7001 --logfile cloudflare.log </dev/null >/dev/null 2>&1 &
+        set -euo pipefail
+        TUNNEL_TIMEOUT="${TUNNEL_TIMEOUT:-60}"
+        rm -f cloudflare.log cloudflared.stdout
+        cloudflared tunnel --url tcp://localhost:7001 \
+          --logfile cloudflare.log </dev/null >cloudflared.stdout 2>&1 &
         CLOUDFLARED_PID=$!
         echo "$CLOUDFLARED_PID" > /tmp/cloudflared_pid
         date +%s > /tmp/cloudflared_start
-        until grep -q "https.*trycloudflare.com" cloudflare.log 2>/dev/null; do sleep 1; done
-        HOSTNAME=$(cat cloudflare.log | grep -o "https.*trycloudflare.com")
+        echo "Cloudflared PID: $CLOUDFLARED_PID (waiting up to ${TUNNEL_TIMEOUT}s for a hostname)"
+
+        # Fail fast instead of spinning forever. If cloudflared dies or never
+        # gets a hostname, the job must fail so trigger_run.sh can retry.
+        TUNNEL_READY=false
+        for i in $(seq 1 "$TUNNEL_TIMEOUT"); do
+          if grep -qE 'https://[^ ]*\.trycloudflare\.com' cloudflare.log 2>/dev/null; then
+            TUNNEL_READY=true
+            break
+          fi
+          if ! kill -0 "$CLOUDFLARED_PID" 2>/dev/null; then
+            echo "ERROR: cloudflared exited before registering a tunnel (after ${i}s)."
+            echo "--- cloudflared stdout/stderr ---"
+            cat cloudflared.stdout 2>/dev/null || true
+            echo "--- cloudflare.log ---"
+            cat cloudflare.log 2>/dev/null || true
+            exit 1
+          fi
+          sleep 1
+        done
+
+        if [ "$TUNNEL_READY" != "true" ]; then
+          echo "ERROR: cloudflared did not register a tunnel within ${TUNNEL_TIMEOUT}s."
+          echo "--- cloudflared stdout/stderr ---"
+          cat cloudflared.stdout 2>/dev/null || true
+          echo "--- cloudflare.log ---"
+          cat cloudflare.log 2>/dev/null || true
+          kill "$CLOUDFLARED_PID" 2>/dev/null || true
+          exit 1
+        fi
+
+        HOSTNAME=$(grep -m1 -oE 'https://[^ ]*\.trycloudflare\.com' cloudflare.log || true)
+        if [ -z "$HOSTNAME" ]; then
+          echo "ERROR: cloudflared reported a hostname but it could not be parsed."
+          cat cloudflare.log 2>/dev/null || true
+          exit 1
+        fi
         HOSTNAME_BARE=$(echo "$HOSTNAME" | sed 's|https://||')
         mkdir -p ${{ github.workspace }}/github_run
         echo -n "cloudflared access tcp --url tcp://localhost:7001 --hostname " > ${{ github.workspace }}/github_run/cloudflare.sh
@@ -210,7 +249,7 @@ jobs:
         echo "HOSTNAME=$HOSTNAME" >> $GITHUB_ENV
         echo "HOSTNAME_BARE=$HOSTNAME_BARE" >> $GITHUB_ENV
     - name: Ping Cloudflare Edge
-      if: env.SKIP != 'true'
+      if: success() && env.SKIP != 'true'
       run: |
         echo "=== Ping to tunnel hostname: ${{ env.HOSTNAME_BARE }} ==="
         ping -c 10 ${{ env.HOSTNAME_BARE }} || true
@@ -218,7 +257,7 @@ jobs:
         echo "=== Ping to Cloudflare Edge IP (162.159.38.209) for comparison ==="
         ping -c 10 162.159.38.209 || true
     - name: Commit Change
-      if: env.SKIP != 'true'
+      if: success() && env.SKIP != 'true'
       working-directory: ${{ github.workspace }}
       run: |
           git add github_run/ cloudflare.sh cloudflare.bat
@@ -228,10 +267,13 @@ jobs:
      
 
     - name: Keep Services Alive
-      if: env.SKIP != 'true'
+      if: success() && env.SKIP != 'true'
       run: |
         tail -f cloudflare.log -f server.log &
         # Monitor and restart server + cloudflared so the tunnel stays up.
+        # If cloudflared cannot re-register a tunnel after several attempts,
+        # fail the job instead of keeping a dead tunnel alive forever.
+        FAILED_RESTARTS=0
         while true; do
           # --- Server ---
           SERVER_PID=$(cat /tmp/server_pid 2>/dev/null || echo "")
@@ -253,22 +295,42 @@ jobs:
             SHOULD_RESTART=true
           fi
           if $SHOULD_RESTART; then
-            # Truncate old log so grep works on fresh output
+            # Truncate old logs so the readiness check sees fresh output.
             : > cloudflare.log
-            cloudflared tunnel --url tcp://localhost:7001 --logfile cloudflare.log </dev/null >/dev/null 2>&1 &
+            : > cloudflared.stdout
+            cloudflared tunnel --url tcp://localhost:7001 \
+              --logfile cloudflare.log </dev/null >cloudflared.stdout 2>&1 &
             CF_PID=$!
             echo "$CF_PID" > /tmp/cloudflared_pid
             date +%s > /tmp/cloudflared_start
-            # Wait for new hostname
+            # Wait for new hostname, but stop early if cloudflared exits.
             for i in $(seq 1 30); do
-              if grep -q "https.*trycloudflare.com" cloudflare.log 2>/dev/null; then break; fi
+              if grep -qE 'https://[^ ]*\.trycloudflare\.com' cloudflare.log 2>/dev/null; then
+                break
+              fi
+              if ! kill -0 "$CF_PID" 2>/dev/null; then
+                break
+              fi
               sleep 1
             done
-            HOSTNAME=$(grep -o "https.*trycloudflare.com" cloudflare.log 2>/dev/null || echo "")
+            HOSTNAME=$(grep -m1 -oE 'https://[^ ]*\.trycloudflare\.com' cloudflare.log 2>/dev/null || true)
             if [ -z "$HOSTNAME" ]; then
-              echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Cloudflared failed to get hostname. Will retry."
+              FAILED_RESTARTS=$((FAILED_RESTARTS + 1))
+              echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Cloudflared failed to get hostname (attempt $FAILED_RESTARTS/3)."
+              echo "--- cloudflared stdout/stderr ---"
+              cat cloudflared.stdout 2>/dev/null || true
+              echo "--- cloudflare.log ---"
+              cat cloudflare.log 2>/dev/null || true
+              kill "$CF_PID" 2>/dev/null || true
+              : > /tmp/cloudflared_pid
+              if [ "$FAILED_RESTARTS" -ge 3 ]; then
+                echo "ERROR: cloudflared failed to re-register a tunnel 3 times; failing the job."
+                exit 1
+              fi
+              sleep 5
               continue
             fi
+            FAILED_RESTARTS=0
             HOSTNAME_BARE=$(echo "$HOSTNAME" | sed 's|https://||')
             echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) New tunnel: $HOSTNAME"
             # Update cloudflare.sh with new hostname

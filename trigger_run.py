@@ -21,6 +21,10 @@ Usage:
     --check-region  Retry when the GitHub runner lands in a known-bad region.
                     Off by default: any runner region is accepted.
 
+The script re-triggers (up to MAX_RETRIES times) when the Action does not
+publish an Auto-update commit before the timeout, so a failed or hung run
+does not wedge the caller.
+
 After completion:
     ./run_github.sh   # Linux/macOS
     run_github.bat    # Windows
@@ -420,6 +424,11 @@ def main():
             return 0
 
         if not wait_for_action(push_commit, args.timeout):
+            if attempt < MAX_RETRIES:
+                print()
+                print(f"=== Re-triggering because the run did not complete "
+                      f"(attempt {attempt}/{MAX_RETRIES}) ===")
+                continue
             return 1
 
         print()
@@ -434,10 +443,8 @@ def main():
 
     if not found:
         print()
-        if args.check_region:
-            print(f"ERROR: All {MAX_RETRIES} attempts landed in bad regions. Giving up.")
-        else:
-            print("ERROR: Could not get a usable run.")
+        print(f"ERROR: Could not get a usable run after {MAX_RETRIES} attempts "
+              "(failed/timed-out runs or bad regions).")
         print("Check: https://github.com/xiguichen/tcpudp/actions")
         return 1
 
