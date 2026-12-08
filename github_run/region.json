@@ -1,11 +1,11 @@
 {
-  "ip": "52.154.131.78",
-  "city": "Des Moines",
-  "region": "Iowa",
+  "ip": "134.138.55.97",
+  "city": "Atlanta",
+  "region": "Georgia",
   "country": "US",
-  "loc": "41.6005,-93.6091",
+  "loc": "33.7490,-84.3880",
   "org": "AS8075 Microsoft Corporation",
-  "postal": "50309",
-  "timezone": "America/Chicago",
+  "postal": "30303",
+  "timezone": "America/New_York",
   "readme": "https://ipinfo.io/missingauth"
 }
