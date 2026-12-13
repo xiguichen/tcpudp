@@ -1,1 +1,1 @@
-cloudflared access tcp --url tcp://localhost:7001 --hostname ontario-dictionaries-inputs-secondary.trycloudflare.com
+cloudflared access tcp --url tcp://localhost:7001 --hostname wonderful-keen-thereof-winter.trycloudflare.com
