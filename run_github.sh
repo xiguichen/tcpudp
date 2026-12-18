@@ -90,8 +90,8 @@ echo "Config set for GitHub run mode (127.0.0.1:7001, UDP:$GITHUB_UDP_PORT)"
 cleanup() {
     echo ""
     echo "=== Cleaning up ==="
-    # Kill cloudflared access
-    pkill -f "cloudflared access tcp" 2>/dev/null || true
+    # Kill cloudflared access (keep the separate SSH tunnel on port 2222 alive)
+    pkill -f "cloudflared access tcp --url tcp://localhost:7001" 2>/dev/null || true
     # Remove hosts entry
     if [ "$HOSTS_ADDED" = true ] && [ -n "$TUNNEL_HOST" ]; then
         sudo sed -i.bak "/ $TUNNEL_HOST\$/d" /etc/hosts 2>/dev/null || true

@@ -40,6 +40,114 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# ---- Locate the user's existing SSH key for the runner tunnel ----
+SSH_LOCAL_PORT=2222
+SSH_CONFIG_HOST="tcpudp-runner"
+SSH_PRIVATE_KEY=""
+SSH_PUBLIC_KEY_FILE=""
+case "$(uname -s 2>/dev/null || echo unknown)" in
+    MINGW*|MSYS*|CYGWIN*) SSH_KNOWN_HOSTS="NUL" ;;
+    *) SSH_KNOWN_HOSTS="/dev/null" ;;
+esac
+
+find_ssh_key() {
+    local ssh_dir="$HOME/.ssh"
+    local name priv pub
+    for name in id_ed25519 id_ecdsa id_rsa id_dsa; do
+        priv="$ssh_dir/$name"
+        pub="$priv.pub"
+        if [ -f "$priv" ] && [ -f "$pub" ]; then
+            SSH_PRIVATE_KEY="$priv"
+            SSH_PUBLIC_KEY_FILE="$pub"
+            return 0
+        fi
+    done
+    for pub in "$ssh_dir"/*.pub; do
+        [ -f "$pub" ] || continue
+        priv="${pub%.pub}"
+        [ -f "$priv" ] || continue
+        case "$(basename "$pub")" in
+            tcpudp_runner.pub) continue ;;
+        esac
+        SSH_PRIVATE_KEY="$priv"
+        SSH_PUBLIC_KEY_FILE="$pub"
+        return 0
+    done
+    return 1
+}
+
+setup_ssh_access() {
+    local ssh_script="github_run/ssh.sh"
+    if [ ! -f "$ssh_script" ]; then
+        echo "  SSH tunnel info not found ($ssh_script); skipping SSH access setup."
+        return 0
+    fi
+    local ssh_host
+    ssh_host=$(grep -o '[^ ]*\.trycloudflare\.com' "$ssh_script" 2>/dev/null | head -1 || true)
+    if [ -z "$ssh_host" ]; then
+        echo "  Warning: could not read SSH tunnel hostname; skipping SSH access setup."
+        return 0
+    fi
+    if ! command -v cloudflared >/dev/null 2>&1; then
+        echo "  Warning: cloudflared not found; skipping SSH access setup."
+        return 0
+    fi
+    find_ssh_key || true
+    if [ -z "$SSH_PRIVATE_KEY" ]; then
+        echo "  Warning: no existing SSH key found in ~/.ssh; skipping SSH access setup."
+        return 0
+    fi
+
+    pkill -f "cloudflared access tcp --url tcp://localhost:$SSH_LOCAL_PORT" 2>/dev/null || true
+    local ssh_log="${TMPDIR:-/tmp}/tcpudp-ssh-access.log"
+    nohup cloudflared access tcp --url "tcp://localhost:$SSH_LOCAL_PORT" \
+        --hostname "$ssh_host" > "$ssh_log" 2>&1 </dev/null &
+    local ssh_pid=$!
+    sleep 2
+    if ! kill -0 "$ssh_pid" 2>/dev/null; then
+        echo "  Warning: SSH cloudflared access exited; see $ssh_log"
+        return 0
+    fi
+
+    local ssh_config="$HOME/.ssh/config"
+    local tmp_config
+    mkdir -p "$HOME/.ssh"
+    chmod 700 "$HOME/.ssh" 2>/dev/null || true
+    touch "$ssh_config"
+    tmp_config=$(mktemp)
+    awk '
+        /^# >>> tcpudp github runner >>>/ { skip=1; next }
+        /^# <<< tcpudp github runner <<</ { skip=0; next }
+        !skip { print }
+    ' "$ssh_config" > "$tmp_config" 2>/dev/null || true
+    {
+        if [ -s "$tmp_config" ]; then
+            cat "$tmp_config"
+            printf '\n'
+        fi
+        printf '# >>> tcpudp github runner >>>\n'
+        printf 'Host %s\n' "$SSH_CONFIG_HOST"
+        printf '  HostName 127.0.0.1\n'
+        printf '  Port %s\n' "$SSH_LOCAL_PORT"
+        printf '  User runner\n'
+        printf '  IdentityFile "%s"\n' "$SSH_PRIVATE_KEY"
+        printf '  IdentitiesOnly yes\n'
+        printf '  StrictHostKeyChecking no\n'
+        printf '  UserKnownHostsFile %s\n' "$SSH_KNOWN_HOSTS"
+        printf '  LogLevel ERROR\n'
+        printf '  ServerAliveInterval 30\n'
+        printf '# <<< tcpudp github runner <<<\n'
+    } > "$ssh_config"
+    rm -f "$tmp_config"
+    chmod 600 "$ssh_config" 2>/dev/null || true
+
+    echo ""
+    echo "=== SSH access to GitHub runner ready ==="
+    echo "  Tunnel origin: $ssh_host -> remote tcp://localhost:22"
+    echo "  Local port:    127.0.0.1:$SSH_LOCAL_PORT"
+    echo "  Command:       ssh $SSH_CONFIG_HOST"
+}
+
 # ---- Ensure we are on the run branch ----
 CURRENT_BRANCH=$(git branch --show-current)
 if [ "$CURRENT_BRANCH" != "run" ]; then
@@ -69,7 +177,15 @@ while [ $ATTEMPT -lt $MAX_RETRIES ]; do
     TRIGGER_FILE="trigger/$(date +%s)"
 
     mkdir -p trigger
-    echo "trigger $TIMESTAMP" > "$TRIGGER_FILE"
+    find_ssh_key || true
+    {
+        echo "trigger $TIMESTAMP"
+        if [ -n "$SSH_PUBLIC_KEY_FILE" ] && [ -f "$SSH_PUBLIC_KEY_FILE" ]; then
+            printf 'ssh-public-key=%s\n' "$(head -n 1 "$SSH_PUBLIC_KEY_FILE")"
+        else
+            echo "  Warning: no existing SSH public key found in ~/.ssh; SSH tunnel to runner may be unavailable." >&2
+        fi
+    } > "$TRIGGER_FILE"
 
     echo "=== Triggering GitHub run via git push ==="
     git add "$TRIGGER_FILE"
@@ -240,6 +356,8 @@ if [ -f github_run/cloudflare.sh ]; then
             echo "  Added $BEST_IP $TUNNEL_HOST to /etc/hosts"
         fi
     fi
+
+    setup_ssh_access
 
     echo ""
     echo "Next step:  ./run_github.sh"

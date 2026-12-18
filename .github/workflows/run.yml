@@ -248,6 +248,125 @@ jobs:
         echo "Cloudflared tunnel registered: $HOSTNAME"
         echo "HOSTNAME=$HOSTNAME" >> $GITHUB_ENV
         echo "HOSTNAME_BARE=$HOSTNAME_BARE" >> $GITHUB_ENV
+
+    - name: Setup SSH over Cloudflare
+      if: success() && env.SKIP != 'true'
+      env:
+        SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+      run: |
+        set -euo pipefail
+
+        PUBKEY="${SSH_PUBLIC_KEY:-}"
+        if [ -z "$PUBKEY" ]; then
+          # Prefer the newest numeric trigger file (trigger_run.* writes the
+          # local public key into it), then fall back to any trigger file.
+          for f in $(ls trigger 2>/dev/null | grep -E '^[0-9]+(_v2)?$' | sort -n -r || true); do
+            line=$(grep -m1 '^ssh-public-key=' "trigger/$f" 2>/dev/null || true)
+            if [ -n "$line" ]; then
+              PUBKEY="${line#ssh-public-key=}"
+              break
+            fi
+          done
+          if [ -z "$PUBKEY" ]; then
+            line=$(grep -h -m1 '^ssh-public-key=' trigger/* 2>/dev/null | tail -1 || true)
+            [ -n "$line" ] && PUBKEY="${line#ssh-public-key=}"
+          fi
+        fi
+
+        if [ -z "$PUBKEY" ]; then
+          echo "WARNING: no SSH public key found (set secret SSH_PUBLIC_KEY or use trigger_run.*); skipping SSH tunnel"
+          exit 0
+        fi
+        if ! printf '%s\n' "$PUBKEY" | grep -qE '^(ssh|ecdsa)-|^sk-(ssh|ecdsa)-'; then
+          echo "WARNING: SSH public key does not look valid; skipping SSH tunnel"
+          exit 0
+        fi
+        printf '%s\n' "$PUBKEY" > /tmp/tcpudp_ssh_pubkey
+        if ! ssh-keygen -l -f /tmp/tcpudp_ssh_pubkey >/dev/null 2>&1; then
+          echo "WARNING: ssh-keygen rejected the SSH public key; skipping SSH tunnel"
+          exit 0
+        fi
+
+        echo "=== Installing authorized key for runner ==="
+        mkdir -p "$HOME/.ssh"
+        chmod 700 "$HOME/.ssh"
+        touch "$HOME/.ssh/authorized_keys"
+        chmod 600 "$HOME/.ssh/authorized_keys"
+        if ! grep -qxF "$PUBKEY" "$HOME/.ssh/authorized_keys"; then
+          printf '%s\n' "$PUBKEY" >> "$HOME/.ssh/authorized_keys"
+        fi
+        ssh-keygen -lf /tmp/tcpudp_ssh_pubkey
+
+        echo "=== Starting sshd on port 22 ==="
+        if ! command -v sshd >/dev/null 2>&1; then
+          sudo apt-get update -qq || true
+          sudo apt-get -o Acquire::Retries=5 install -y openssh-server
+        fi
+        sudo mkdir -p /run/sshd
+        sudo ssh-keygen -A
+        printf 'PubkeyAuthentication yes\nAuthorizedKeysFile .ssh/authorized_keys\nPasswordAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/60-tcpudp.conf >/dev/null
+        sudo chmod 644 /etc/ssh/sshd_config.d/60-tcpudp.conf
+        sudo systemctl restart ssh 2>/dev/null || \
+          sudo systemctl restart sshd 2>/dev/null || \
+          sudo service ssh restart 2>/dev/null || \
+          sudo service sshd restart 2>/dev/null || \
+          sudo /usr/sbin/sshd 2>/dev/null || true
+        for i in $(seq 1 10); do
+          if ss -tln 2>/dev/null | grep -qE '[:.]22[[:space:]]'; then
+            break
+          fi
+          sleep 1
+        done
+        if ! ss -tln 2>/dev/null | grep -qE '[:.]22[[:space:]]'; then
+          echo "WARNING: sshd is not listening on port 22; skipping SSH tunnel"
+          sudo ss -tlnp 2>/dev/null || true
+          sudo tail -50 /var/log/auth.log 2>/dev/null || true
+          exit 0
+        fi
+        ss -tlnp 2>/dev/null | grep -E '[:.]22[[:space:]]' || true
+
+        echo "=== Starting cloudflared tunnel for SSH ==="
+        : > ssh_cloudflare.log
+        : > ssh_cloudflared.stdout
+        cloudflared tunnel --url tcp://localhost:22 \
+          --logfile ssh_cloudflare.log </dev/null >ssh_cloudflared.stdout 2>&1 &
+        SSH_CF_PID=$!
+        echo "$SSH_CF_PID" > /tmp/ssh_cloudflared_pid
+        SSH_READY=false
+        for i in $(seq 1 60); do
+          if grep -qE 'https://[^ ]*\.trycloudflare\.com' ssh_cloudflare.log 2>/dev/null; then
+            SSH_READY=true
+            break
+          fi
+          if ! kill -0 "$SSH_CF_PID" 2>/dev/null; then
+            break
+          fi
+          sleep 1
+        done
+        if [ "$SSH_READY" != "true" ]; then
+          echo "WARNING: SSH cloudflared tunnel did not register; logs:"
+          cat ssh_cloudflared.stdout 2>/dev/null || true
+          cat ssh_cloudflare.log 2>/dev/null || true
+          kill "$SSH_CF_PID" 2>/dev/null || true
+          : > /tmp/ssh_cloudflared_pid
+          exit 0
+        fi
+        SSH_HOST=$(grep -m1 -oE 'https://[^ ]*\.trycloudflare\.com' ssh_cloudflare.log || true)
+        if [ -z "$SSH_HOST" ]; then
+          echo "WARNING: could not parse SSH cloudflared hostname"
+          exit 0
+        fi
+        SSH_HOST_BARE="${SSH_HOST#https://}"
+        echo "$SSH_HOST_BARE" > /tmp/ssh_cloudflare_host
+        mkdir -p ${{ github.workspace }}/github_run
+        printf 'cloudflared access tcp --url tcp://localhost:2222 --hostname %s\n' "$SSH_HOST_BARE" > ${{ github.workspace }}/github_run/ssh.sh
+        cp ${{ github.workspace }}/github_run/ssh.sh ${{ github.workspace }}/github_run/ssh.bat
+        chmod +x ${{ github.workspace }}/github_run/ssh.sh
+        printf '{"hostname":"%s","port":22,"localPort":2222,"user":"runner","timestamp":"%s"}\n' \
+          "$SSH_HOST" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > ${{ github.workspace }}/github_run/ssh_info.json
+        echo "SSH tunnel registered: $SSH_HOST (origin tcp://localhost:22)"
+        echo "SSH hostname saved to /tmp/ssh_cloudflare_host: $SSH_HOST_BARE"
+
     - name: Ping Cloudflare Edge
       if: success() && env.SKIP != 'true'
       run: |
@@ -274,6 +393,60 @@ jobs:
         # If cloudflared cannot re-register a tunnel after several attempts,
         # fail the job instead of keeping a dead tunnel alive forever.
         FAILED_RESTARTS=0
+        SSH_FAILED_RESTARTS=0
+        WG_DIAG_SIG=""
+        WG_DIAG_TS=0
+
+        # Runtime WireGuard/forwarding monitor. Prints only when WG or
+        # forwarding state changes (e.g. client connects and traffic flows),
+        # throttled to once every 15s. Baseline is captured silently so idle
+        # tunnel startup does not spam logs.
+        wg_forward_diag() {
+          local now ipf hs xfer sig
+          now=$(date +%s)
+          ipf=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo "?")
+          hs=$(sudo wg show wg0 latest-handshakes 2>/dev/null | awk '{print substr($1,1,12)"="$2}' | sort | paste -sd, - || true)
+          xfer=$(sudo wg show wg0 transfer 2>/dev/null | awk '{print substr($1,1,12)"="$2"/"$3}' | sort | paste -sd, - || true)
+          sig="${ipf}|${hs}|${xfer}"
+
+          if [ -z "$WG_DIAG_SIG" ]; then
+            WG_DIAG_SIG="$sig"
+            WG_DIAG_TS="$now"
+            return
+          fi
+          [ "$sig" = "$WG_DIAG_SIG" ] && return
+          if [ $((now - WG_DIAG_TS)) -lt 15 ]; then
+            return
+          fi
+          WG_DIAG_SIG="$sig"
+          WG_DIAG_TS="$now"
+
+          local rp_all rp_wg listen fwd nat nstat ct
+          rp_all=$(cat /proc/sys/net/ipv4/conf/all/rp_filter 2>/dev/null || echo "?")
+          rp_wg=$(cat /proc/sys/net/ipv4/conf/wg0/rp_filter 2>/dev/null || echo "?")
+          listen=$(sudo wg show wg0 listen-port 2>/dev/null || echo "wg0-missing")
+          fwd=$(sudo iptables -L FORWARD -n -v --line-numbers 2>/dev/null || true)
+          nat=$(sudo iptables -t nat -L POSTROUTING -n -v --line-numbers 2>/dev/null || true)
+          nstat=$(nstat -az 2>/dev/null | grep -E '^(IpForwDatagrams|IpInAddrErrors|IpOutNoRoutes|IpInHdrErrors|IpInDiscards)' | awk '{print $1"="$2}' | paste -sd, - || true)
+          ct=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo "?")
+
+          echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) [WG-DIAG] ip_forward=${ipf} rp_filter(all/wg0)=${rp_all}/${rp_wg} wg0_listen_port=${listen} conntrack_count=${ct}"
+          echo "  [WG-DIAG] handshakes=${hs}"
+          echo "  [WG-DIAG] transfer(rx/tx bytes)=${xfer}"
+          echo "  [WG-DIAG] nstat=${nstat}"
+          echo "  [WG-DIAG] -- iptables FORWARD --"
+          echo "$fwd"
+          echo "  [WG-DIAG] -- iptables nat POSTROUTING --"
+          echo "$nat"
+          if [ "$ipf" != "1" ]; then
+            echo "  [WG-DIAG] WARN: ip_forward=${ipf}; WG handshakes can succeed while forwarded packets from wg0 are dropped"
+          fi
+          if [ "$listen" != "wg0-missing" ] && [ "$listen" != "7001" ]; then
+            echo "  [WG-DIAG] WARN: wg0 ListenPort=${listen} but server relays UDP to default port 7001 (started without --udp-target-port)"
+          fi
+        }
+        wg_forward_diag
+
         while true; do
           # --- Server ---
           SERVER_PID=$(cat /tmp/server_pid 2>/dev/null || echo "")
@@ -349,5 +522,64 @@ jobs:
             git push origin run || echo "Push failed — will retry on next restart"
           fi
 
+          # --- SSH over Cloudflare ---
+          if [ -f /tmp/ssh_cloudflared_pid ]; then
+            SSH_CF_PID=$(cat /tmp/ssh_cloudflared_pid 2>/dev/null || echo "")
+            if [ -z "$SSH_CF_PID" ] || ! kill -0 "$SSH_CF_PID" 2>/dev/null; then
+              echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) SSH cloudflared PID dead. Restarting..."
+              if ! ss -tln 2>/dev/null | grep -qE '[:.]22[[:space:]]'; then
+                echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) sshd not listening on 22; attempting restart"
+                sudo systemctl restart ssh 2>/dev/null || \
+                  sudo service ssh restart 2>/dev/null || \
+                  sudo /usr/sbin/sshd || true
+              fi
+              : > ssh_cloudflare.log
+              : > ssh_cloudflared.stdout
+              cloudflared tunnel --url tcp://localhost:22 \
+                --logfile ssh_cloudflare.log </dev/null >ssh_cloudflared.stdout 2>&1 &
+              SSH_CF_PID=$!
+              echo "$SSH_CF_PID" > /tmp/ssh_cloudflared_pid
+              for i in $(seq 1 30); do
+                if grep -qE 'https://[^ ]*\.trycloudflare\.com' ssh_cloudflare.log 2>/dev/null; then
+                  break
+                fi
+                if ! kill -0 "$SSH_CF_PID" 2>/dev/null; then
+                  break
+                fi
+                sleep 1
+              done
+              SSH_HOST=$(grep -m1 -oE 'https://[^ ]*\.trycloudflare\.com' ssh_cloudflare.log 2>/dev/null || true)
+              if [ -z "$SSH_HOST" ]; then
+                SSH_FAILED_RESTARTS=$((SSH_FAILED_RESTARTS + 1))
+                echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) SSH cloudflared failed to get hostname (attempt $SSH_FAILED_RESTARTS/3)."
+                cat ssh_cloudflared.stdout 2>/dev/null || true
+                cat ssh_cloudflare.log 2>/dev/null || true
+                kill "$SSH_CF_PID" 2>/dev/null || true
+                : > /tmp/ssh_cloudflared_pid
+                if [ "$SSH_FAILED_RESTARTS" -ge 3 ]; then
+                  echo "WARNING: SSH cloudflared failed 3 times; disabling SSH tunnel restarts"
+                  rm -f /tmp/ssh_cloudflared_pid
+                fi
+                sleep 5
+              else
+                SSH_FAILED_RESTARTS=0
+                SSH_HOST_BARE="${SSH_HOST#https://}"
+                echo "$SSH_HOST_BARE" > /tmp/ssh_cloudflare_host
+                echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) New SSH tunnel: $SSH_HOST"
+                mkdir -p ${{ github.workspace }}/github_run
+                printf 'cloudflared access tcp --url tcp://localhost:2222 --hostname %s\n' "$SSH_HOST_BARE" > ${{ github.workspace }}/github_run/ssh.sh
+                cp ${{ github.workspace }}/github_run/ssh.sh ${{ github.workspace }}/github_run/ssh.bat
+                printf '{"hostname":"%s","port":22,"localPort":2222,"user":"runner","timestamp":"%s"}\n' \
+                  "$SSH_HOST" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > ${{ github.workspace }}/github_run/ssh_info.json
+                cd ${{ github.workspace }}
+                git add github_run/
+                git commit -m "Auto-update SSH cloudflare tunnel info" || true
+                git pull --rebase origin run || true
+                git push origin run || echo "Push failed — will retry on next restart"
+              fi
+            fi
+          fi
+
+          wg_forward_diag
           sleep 5
         done

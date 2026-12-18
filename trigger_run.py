@@ -39,6 +39,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -121,13 +122,68 @@ def pull_run():
     git("pull", "origin", "run", capture=False)
 
 
+SSH_LOCAL_PORT = 2222
+SSH_CONFIG_HOST = "tcpudp-runner"
+
+
+def find_ssh_key():
+    """Return (private_key_path, public_key_path) for an existing user key."""
+    ssh_dir = os.path.join(os.path.expanduser("~"), ".ssh")
+    preferred = ["id_ed25519", "id_ecdsa", "id_rsa", "id_dsa"]
+    for name in preferred:
+        key_path = os.path.join(ssh_dir, name)
+        pub_path = key_path + ".pub"
+        if os.path.isfile(key_path) and os.path.isfile(pub_path):
+            return key_path, pub_path
+    try:
+        entries = os.listdir(ssh_dir)
+    except OSError:
+        return None, None
+    candidates = []
+    for entry in entries:
+        if not entry.endswith(".pub"):
+            continue
+        pub_path = os.path.join(ssh_dir, entry)
+        key_path = pub_path[:-4]
+        if not os.path.isfile(key_path):
+            continue
+        if entry in ("tcpudp_runner.pub",):
+            continue
+        candidates.append((pub_path, key_path))
+    if candidates:
+        candidates.sort(key=lambda pair: os.path.getmtime(pair[0]), reverse=True)
+        pub_path, key_path = candidates[0]
+        return key_path, pub_path
+    return None, None
+
+
+def read_ssh_pubkey():
+    _, pub_path = find_ssh_key()
+    if not pub_path:
+        return None
+    try:
+        with open(pub_path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    return line
+    except OSError:
+        pass
+    return None
+
+
 def create_and_push_trigger():
     timestamp    = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     trigger_path = f"trigger/{int(time.time())}"
 
     os.makedirs("trigger", exist_ok=True)
-    with open(trigger_path, "w") as f:
+    pubkey = read_ssh_pubkey()
+    with open(trigger_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(f"trigger {timestamp}\n")
+        if pubkey:
+            f.write(f"ssh-public-key={pubkey}\n")
+        else:
+            eprint("  Warning: no existing SSH public key found in ~/.ssh; SSH tunnel to runner may be unavailable.")
 
     print("=== Triggering GitHub run via git push ===")
     git("add", trigger_path, capture=False)
@@ -247,6 +303,9 @@ def display_results():
     if os.path.isfile("github_run/region.json"):
         with open("github_run/region.json") as f:
             print(f"  Region:   {f.read().strip()}")
+    if os.path.isfile("github_run/ssh_info.json"):
+        with open("github_run/ssh_info.json") as f:
+            print(f"  SSH info: {f.read().strip()}")
 
     return hostname
 
@@ -375,6 +434,139 @@ def pin_dns(tunnel_host):
         print(f"  Added {best_ip} {tunnel_host} to {HOSTS_FILE}")
 
 
+def start_ssh_access_tunnel():
+    """Start cloudflared access for SSH and add an ssh config entry."""
+    ssh_script = "github_run/ssh.sh"
+    if not os.path.isfile(ssh_script):
+        print("  SSH tunnel info not found (github_run/ssh.sh); skipping SSH access setup.")
+        return
+    try:
+        with open(ssh_script, encoding="utf-8") as f:
+            command = f.read().strip()
+        m = re.search(r"\S*\.trycloudflare\.com", command)
+        host = m.group(0) if m else None
+    except OSError:
+        host = None
+    if not host:
+        print("  Warning: could not read SSH tunnel hostname; skipping SSH access setup.")
+        return
+    if shutil.which("cloudflared") is None:
+        print("  Warning: cloudflared not found; skipping SSH access setup.")
+        return
+    key_path, _ = find_ssh_key()
+    if not key_path:
+        print("  Warning: no existing SSH key found in ~/.ssh; skipping SSH access setup.")
+        return
+
+    # Kill a previous cloudflared access tunnel for SSH (port 2222).
+    try:
+        if IS_WINDOWS:
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-CimInstance Win32_Process | Where-Object { "
+                 "$_.Name -like 'cloudflared*' -and "
+                 "$_.CommandLine -like '*localhost:2222*' } | "
+                 "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"],
+                capture_output=True, timeout=10,
+            )
+        else:
+            subprocess.run(
+                ["pkill", "-f",
+                 f"cloudflared access tcp --url tcp://localhost:{SSH_LOCAL_PORT}"],
+                capture_output=True,
+            )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    cmd = [
+        "cloudflared", "access", "tcp",
+        "--url", f"tcp://localhost:{SSH_LOCAL_PORT}",
+        "--hostname", host,
+    ]
+    log_path = os.path.join(tempfile.gettempdir(), "tcpudp-ssh-access.log")
+    try:
+        with open(log_path, "wb") as log_file:
+            kwargs = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": log_file,
+                "stderr": subprocess.STDOUT,
+            }
+            if IS_WINDOWS:
+                kwargs["creationflags"] = (
+                    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) |
+                    getattr(subprocess, "DETACHED_PROCESS", 0)
+                )
+            else:
+                kwargs["start_new_session"] = True
+            proc = subprocess.Popen(cmd, **kwargs)
+    except OSError as exc:
+        print(f"  Warning: failed to start SSH cloudflared access: {exc}")
+        return
+
+    time.sleep(2)
+    if proc.poll() is not None:
+        print(f"  Warning: SSH cloudflared access exited (rc={proc.returncode}); see {log_path}")
+        return
+
+    # Update ~/.ssh/config with a managed Host block.
+    ssh_dir = os.path.join(os.path.expanduser("~"), ".ssh")
+    config_path = os.path.join(ssh_dir, "config")
+    os.makedirs(ssh_dir, exist_ok=True)
+    block_start = "# >>> tcpudp github runner >>>"
+    block_end = "# <<< tcpudp github runner <<<"
+    try:
+        lines = []
+        if os.path.isfile(config_path):
+            with open(config_path, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        filtered = []
+        skip = False
+        for line in lines:
+            if line.strip() == block_start:
+                skip = True
+                continue
+            if line.strip() == block_end:
+                skip = False
+                continue
+            if not skip:
+                filtered.append(line)
+        identity = os.path.abspath(key_path).replace("\\", "/")
+        known_hosts = "NUL" if IS_WINDOWS else "/dev/null"
+        block = [
+            block_start,
+            f"Host {SSH_CONFIG_HOST}",
+            "  HostName 127.0.0.1",
+            f"  Port {SSH_LOCAL_PORT}",
+            "  User runner",
+            f'  IdentityFile "{identity}"',
+            "  IdentitiesOnly yes",
+            "  StrictHostKeyChecking no",
+            f"  UserKnownHostsFile {known_hosts}",
+            "  LogLevel ERROR",
+            "  ServerAliveInterval 30",
+            block_end,
+        ]
+        new_content = "\n".join(filtered).rstrip()
+        if new_content:
+            new_content += "\n\n"
+        new_content += "\n".join(block) + "\n"
+        with open(config_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(new_content)
+        if not IS_WINDOWS:
+            try:
+                os.chmod(config_path, 0o600)
+            except OSError:
+                pass
+    except OSError as exc:
+        print(f"  Warning: could not update SSH config {config_path}: {exc}")
+
+    print()
+    print("=== SSH access to GitHub runner ready ===")
+    print(f"  Tunnel origin: {host} -> remote tcp://localhost:22")
+    print(f"  Local port:    127.0.0.1:{SSH_LOCAL_PORT}")
+    print(f"  Command:       ssh {SSH_CONFIG_HOST}")
+
+
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
@@ -455,6 +647,8 @@ def main():
         tunnel_host = hostname[len("https://"):]
     if tunnel_host and tunnel_host != "unknown":
         pin_dns(tunnel_host)
+
+    start_ssh_access_tunnel()
 
     print()
     print("Next step:  ./run_github.sh" if not IS_WINDOWS
