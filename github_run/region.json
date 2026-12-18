@@ -1,11 +1,12 @@
 {
-  "ip": "20.169.0.225",
-  "city": "Phoenix",
-  "region": "Arizona",
+  "ip": "3.42.157.128",
+  "hostname": "ec2-3-42-157-128.us-west-2.compute.amazonaws.com",
+  "city": "Boardman",
+  "region": "Oregon",
   "country": "US",
-  "loc": "33.4484,-112.0740",
-  "org": "AS8075 Microsoft Corporation",
-  "postal": "85003",
-  "timezone": "America/Phoenix",
+  "loc": "45.8399,-119.7006",
+  "org": "AS16509 Amazon.com, Inc.",
+  "postal": "97818",
+  "timezone": "America/Los_Angeles",
   "readme": "https://ipinfo.io/missingauth"
 }
