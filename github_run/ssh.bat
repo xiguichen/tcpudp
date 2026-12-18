@@ -1,1 +1,1 @@
-cloudflared access tcp --url tcp://localhost:2222 --hostname transit-carbon-tomorrow-spell.trycloudflare.com
+cloudflared access tcp --url tcp://localhost:2222 --hostname session-taste-recommends-gathered.trycloudflare.com

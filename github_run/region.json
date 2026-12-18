@@ -1,11 +1,11 @@
 {
-  "ip": "20.57.143.209",
-  "city": "Moses Lake",
-  "region": "Washington",
+  "ip": "40.80.212.113",
+  "city": "San Antonio",
+  "region": "Texas",
   "country": "US",
-  "loc": "47.1301,-119.2781",
+  "loc": "29.4241,-98.4936",
   "org": "AS8075 Microsoft Corporation",
-  "postal": "98837",
-  "timezone": "America/Los_Angeles",
+  "postal": "78205",
+  "timezone": "America/Chicago",
   "readme": "https://ipinfo.io/missingauth"
 }
