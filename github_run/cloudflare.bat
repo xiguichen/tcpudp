@@ -1,1 +1,1 @@
-cloudflared access tcp --url tcp://localhost:7001 --hostname stockings-operator-reports-lucia.trycloudflare.com
+cloudflared access tcp --url tcp://localhost:7001 --hostname motor-queue-maker-perception.trycloudflare.com
