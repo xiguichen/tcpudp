@@ -17,13 +17,15 @@ TcpVCIoThread::TcpVCIoThread(std::vector<TcpConnectionSp> connections_,
                               std::function<void(uint64_t)> resendRequestCallback_,
                               std::function<void(const std::vector<uint64_t> &)> missingNotifyCallback_,
                               std::function<void(TcpConnectionSp)> disconnectCallback_,
-                              CanAcceptCallback canAcceptCallback_)
+                              CanAcceptCallback canAcceptCallback_,
+                              std::shared_ptr<PacketCipher> cipher_)
     : connections(std::move(connections_)),
       dataCallback(std::move(dataCallback_)),
       resendRequestCallback(std::move(resendRequestCallback_)),
       missingNotifyCallback(std::move(missingNotifyCallback_)),
       disconnectCallback(std::move(disconnectCallback_)),
-      canAcceptCallback(std::move(canAcceptCallback_))
+      canAcceptCallback(std::move(canAcceptCallback_)),
+      cipher(std::move(cipher_))
 {
     readBuffers.resize(connections.size());
     for (auto &conn : connections)
@@ -213,6 +215,26 @@ bool TcpVCIoThread::parseBufferedPackets(int connIndex, TcpConnectionSp conn, Re
                 return false;
 
             auto data = std::make_shared<std::vector<char>>(pkt->data, pkt->data + pkt->dataLength);
+            if (cipher)
+            {
+                auto plaintext = std::make_shared<std::vector<char>>();
+                if (!cipher->Decrypt(static_cast<uint8_t>(pkt->header.type), pkt->header.messageId,
+                                     reinterpret_cast<const char *>(pkt->data), pkt->dataLength, *plaintext))
+                {
+                    // Authentication failure means either the key is wrong or the
+                    // stream was tampered with; neither can be recovered in-place.
+                    log_error(std::format(
+                        "[VC] Packet authentication failed on conn={} messageId={} length={}, dropping connection",
+                        connIndex, pkt->header.messageId, pkt->dataLength));
+                    buf.data.clear();
+                    buf.readOffset = 0;
+                    conn->disconnect();
+                    if (disconnectCallback)
+                        disconnectCallback(conn);
+                    return true;
+                }
+                data = std::move(plaintext);
+            }
             // Do NOT consume the bytes when the consumer is full: the packet is
             // retried after the reorder thread drains a slot. Dropping it here
             // would leave an unrecoverable hole in an otherwise reliable stream.

@@ -24,6 +24,33 @@ void ClientConfiguration::setClientId(uint32_t id)
     cliClientId = id;
 }
 
+void ClientConfiguration::setEncryptionKey(const std::string &key)
+{
+    cliEncryptionKey = key;
+}
+
+const std::string ClientConfiguration::getEncryptionKey() const
+{
+    if (cliEncryptionKey.has_value())
+    {
+        return cliEncryptionKey.value();
+    }
+
+    if (configJson.is_null())
+    {
+        const_cast<ClientConfiguration *>(this)->LoadJsonConfig();
+    }
+
+    if (!configJson.is_null() && configJson.contains(encryptionKeyKey) &&
+        configJson[encryptionKeyKey].is_string())
+    {
+        return configJson[encryptionKeyKey].get<std::string>();
+    }
+
+    // Encryption is optional (e.g. direct vpn2 mode); empty disables it.
+    return "";
+}
+
 const std::string ClientConfiguration::getSocketAddress() const
 {
     if (cliPeerAddress.has_value())

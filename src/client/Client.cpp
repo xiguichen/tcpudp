@@ -1,11 +1,13 @@
 #include "Client.h"
 #include "Log.h"
 #include "ClientConfiguration.h"
+#include "Crypto.h"
 #include "VcProtocol.h"
 #include "VirtualChannelFactory.h"
 #include "TcpVirtualChannel.h"
 #include "Protocol.h"
 #include <algorithm>
+#include <cstddef>
 #include <thread>
 #include <format>
 
@@ -23,6 +25,12 @@ bool Client::PrepareVC()
     // next VC would be built from 64+ sockets) and StartWatchdog() below would assign
     // over a still-joinable watchdog thread, calling std::terminate().
     TeardownVc();
+
+    auto cipher = PacketCipher::Create(ClientConfiguration::getInstance()->getEncryptionKey());
+    if (cipher)
+    {
+        log_info("End-to-end encryption enabled for virtual channel");
+    }
 
     for (int i = 0; i < VC_TCP_CONNECTIONS; i++)
     {
@@ -87,12 +95,17 @@ bool Client::PrepareVC()
         // of relying on the server having independently detected the disconnection.
         uint32_t connId = nextConnectionId++;
 
-        MsgBind bindMsg;
+        MsgBind bindMsg{};
         bindMsg.clientId = ClientConfiguration::getInstance()->getClientId();
         bindMsg.connectionId = connId;
+        if (cipher)
+        {
+            cipher->ComputeAuthTag(reinterpret_cast<const uint8_t *>(&bindMsg), offsetof(MsgBind, authTag),
+                                   bindMsg.authTag);
+        }
 
         std::vector<char> bindBuffer;
-        UvtUtils::AppendMsgBind(bindMsg, bindBuffer);
+        UvtUtils::AppendMsgBind(bindMsg, bindBuffer, cipher != nullptr);
 
         if (SendTcpData(tcpSocket, bindBuffer.data(), bindBuffer.size(), 0) <= 0)
         {
@@ -129,7 +142,7 @@ bool Client::PrepareVC()
 
     // Create virtual channel with the connected sockets
     log_info("Creating virtual channel with connected TCP sockets...");
-    auto newVc = VirtualChannelFactory::create(tcpSockets);
+    auto newVc = VirtualChannelFactory::create(tcpSockets, cipher);
     if (!newVc)
     {
         log_error("Failed to create virtual channel");
@@ -684,12 +697,18 @@ bool Client::ReconnectSingleSlot(int slotIndex)
                              : 0;
     uint32_t newConnId = nextConnectionId++;
 
-    MsgBind bindMsg;
+    MsgBind bindMsg{};
     bindMsg.clientId = ClientConfiguration::getInstance()->getClientId();
     bindMsg.slotIndex = static_cast<int8_t>(slotIndex);
     bindMsg.connectionId = oldConnId;
+    auto cipher = PacketCipher::Create(ClientConfiguration::getInstance()->getEncryptionKey());
+    if (cipher)
+    {
+        cipher->ComputeAuthTag(reinterpret_cast<const uint8_t *>(&bindMsg), offsetof(MsgBind, authTag),
+                               bindMsg.authTag);
+    }
     std::vector<char> bindBuffer;
-    UvtUtils::AppendMsgBind(bindMsg, bindBuffer);
+    UvtUtils::AppendMsgBind(bindMsg, bindBuffer, cipher != nullptr);
 
     // Check epoch immediately before sending — ReconnectVC may have started since
     // the earlier check (line 371). If we send a stale MsgBind the server will

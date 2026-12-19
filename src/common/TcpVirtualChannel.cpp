@@ -160,7 +160,8 @@ void TcpVirtualChannel::open()
             resendReqCb,
             missingNotifyCb,
             disconnectCB,
-            canAcceptCb
+            canAcceptCb,
+            cipher
         );
 
         sendThread = std::make_shared<TcpVCSendThread>(
@@ -240,9 +241,12 @@ void TcpVirtualChannel::send(const char *data, size_t size)
     }
     if (data != nullptr && size > 0)
     {
-        if (size > VC_MAX_DATA_PAYLOAD_SIZE)
+        const size_t encryptionOverhead = cipher ? PacketCipher::Overhead() : 0;
+        const size_t maxPlaintextSize = VC_MAX_DATA_PAYLOAD_SIZE - encryptionOverhead;
+        if (size > maxPlaintextSize)
         {
-            log_error(std::format("UDP packet size {} exceeds VC_MAX_DATA_PAYLOAD_SIZE {}, dropping", size, VC_MAX_DATA_PAYLOAD_SIZE));
+            log_error(std::format("UDP packet size {} exceeds maximum payload size {}, dropping", size,
+                                  maxPlaintextSize));
             return;
         }
 
@@ -266,14 +270,23 @@ void TcpVirtualChannel::send(const char *data, size_t size)
         auto messageId = this->lastSendMessageId.fetch_add(1);
         auto messageIdNetwork = messageId;
 
-        auto totalPacketSize = sizeof(VCDataPacket) + size;
+        const uint16_t wireLength = static_cast<uint16_t>(size + encryptionOverhead);
+        auto totalPacketSize = sizeof(VCDataPacket) + wireLength;
         auto dataVec = std::make_shared<std::vector<char>>(totalPacketSize);
 
         VCDataPacket *packet = reinterpret_cast<VCDataPacket *>(dataVec->data());
         packet->header.type = VcPacketType::DATA;
         packet->header.messageId = messageIdNetwork;
-        packet->dataLength = static_cast<uint16_t>(size);
-        std::memcpy(packet->data, data, size);
+        packet->dataLength = wireLength;
+        if (cipher)
+        {
+            cipher->Encrypt(static_cast<uint8_t>(VcPacketType::DATA), messageIdNetwork, data, size,
+                            reinterpret_cast<char *>(packet->data));
+        }
+        else
+        {
+            std::memcpy(packet->data, data, size);
+        }
 
         {
             sentDataCache.insert(messageId, dataVec);
@@ -1049,7 +1062,8 @@ NetworkScore TcpVirtualChannel::getNetworkScore() const
                                            sendQueue ? sendQueue->approxSize() : 0);
 }
 
-TcpVirtualChannel::TcpVirtualChannel(std::vector<SocketFd> fds)
+TcpVirtualChannel::TcpVirtualChannel(std::vector<SocketFd> fds, std::shared_ptr<PacketCipher> cipher_)
+    : cipher(std::move(cipher_))
 {
     for (auto fd : fds)
     {

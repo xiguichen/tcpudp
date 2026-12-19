@@ -33,6 +33,23 @@ TEST(UvtUtilsTest, AppendMsgBind) {
   EXPECT_EQ(receivedBind.slotIndex, bind.slotIndex);
 }
 
+// Keyless bind handshake keeps the original base-only wire format.
+TEST(UvtUtilsTest, AppendMsgBindWithoutAuthTag) {
+  MsgBind bind{};
+  bind.clientId = 12345;
+  bind.connectionId = 99;
+  std::vector<uint8_t> outputBuffer;
+
+  UvtUtils::AppendMsgBind(bind, outputBuffer, false);
+
+  EXPECT_EQ(outputBuffer.size(), offsetof(MsgBind, authTag));
+  MsgBind receivedBind{};
+  std::memcpy(&receivedBind, outputBuffer.data(), outputBuffer.size());
+  EXPECT_EQ(receivedBind.clientId, bind.clientId);
+  EXPECT_EQ(receivedBind.slotIndex, bind.slotIndex);
+  EXPECT_EQ(receivedBind.connectionId, bind.connectionId);
+}
+
 // Test for UvtUtils::ExtractMsgBind
 TEST(UvtUtilsTest, ExtractMsgBind) {
   MsgBind originalBind = {12345}; // Example clientId

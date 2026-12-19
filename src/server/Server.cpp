@@ -1,4 +1,5 @@
 #include "Server.h"
+#include "Crypto.h"
 #include "Peer.h"
 #include "Protocol.h"
 #include "ReplaceSlotPolicy.h"
@@ -12,6 +13,7 @@
 #include "VirtualChannelFactory.h"
 #include <Log.h>
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <format>
 #include <thread>
@@ -176,6 +178,12 @@ bool Server::Listen()
 
 void Server::AcceptConnections()
 {
+    auto cipher = PacketCipher::Create(ServerConfiguration::getInstance()->getEncryptionKey());
+    if (cipher)
+    {
+        log_info("End-to-end encryption enabled for virtual channel");
+    }
+
     log_info("Waiting to accept a new connection...");
     while (running.load(std::memory_order_acquire))
     {
@@ -239,8 +247,8 @@ void Server::AcceptConnections()
         // message is split across segments.  Partial reads leave leftover bytes in
         // the kernel buffer that the VC IO thread later misinterprets as VC packet
         // headers (producing "Unknown packet type: N" errors where N is slotIndex).
-        MsgBind bindMsg;
-        std::vector<char> bindBuffer(sizeof(MsgBind));
+        MsgBind bindMsg{};
+        std::vector<char> bindBuffer(sizeof(MsgBind), 0);
 
         // Bound the handshake read. The accept loop is single-threaded, so
         // without a timeout one client that connects and never sends its MsgBind
@@ -249,18 +257,31 @@ void Server::AcceptConnections()
         // for the whole fixed-size message: a peer trickling one byte per second
         // must not be able to hold the accept loop for minute-scale periods.
         static constexpr int HANDSHAKE_TIMEOUT_MS = 5000;
+        constexpr size_t BIND_BASE_SIZE = offsetof(MsgBind, authTag);
         SocketSetReceiveTimeout(clientSocket, HANDSHAKE_TIMEOUT_MS);
-        ssize_t received = RecvTcpDataWithSize(clientSocket, bindBuffer.data(), bindBuffer.size(), 0, sizeof(MsgBind),
+        ssize_t received = RecvTcpDataWithSize(clientSocket, bindBuffer.data(), BIND_BASE_SIZE, 0, BIND_BASE_SIZE,
                                                HANDSHAKE_TIMEOUT_MS);
+        if (received == static_cast<ssize_t>(BIND_BASE_SIZE) && cipher)
+        {
+            // Encrypted sessions append a truncated HMAC over the base fields.
+            // Keyless sessions keep the original base-only wire format.
+            constexpr size_t TAG_SIZE = sizeof(MsgBind) - BIND_BASE_SIZE;
+            ssize_t tagReceived = RecvTcpDataWithSize(clientSocket, bindBuffer.data() + BIND_BASE_SIZE, TAG_SIZE, 0,
+                                                      TAG_SIZE, HANDSHAKE_TIMEOUT_MS);
+            if (tagReceived != static_cast<ssize_t>(TAG_SIZE))
+            {
+                received = -1;
+            }
+        }
         SocketSetReceiveTimeout(clientSocket, 0); // restore blocking for the VC path
 
-        if (received != static_cast<ssize_t>(sizeof(MsgBind)))
+        if (received != static_cast<ssize_t>(BIND_BASE_SIZE))
         {
             // A short read means the peer died mid-handshake. Treating it as
             // success would parse zero/partial bytes as a client ID and bind the
             // socket to the wrong peer.
-            log_error(std::format("Failed to receive full client ID from client ({} of {} bytes)",
-                                  received, sizeof(MsgBind)));
+            log_error(std::format("Failed to receive full client ID from client ({} of {} bytes)", received,
+                                  cipher ? sizeof(MsgBind) : BIND_BASE_SIZE));
             SocketClose(clientSocket);
             continue;
         }
@@ -268,6 +289,14 @@ void Server::AcceptConnections()
         if (!UvtUtils::ExtractMsgBind(bindBuffer, bindMsg))
         {
             log_error("Failed to extract client ID from received data");
+            SocketClose(clientSocket);
+            continue;
+        }
+
+        if (cipher && !cipher->VerifyAuthTag(reinterpret_cast<const uint8_t *>(bindBuffer.data()),
+                                            BIND_BASE_SIZE, bindMsg.authTag))
+        {
+            log_error(std::format("Rejected connection from {}: invalid or missing encryption key", clientIP));
             SocketClose(clientSocket);
             continue;
         }
@@ -419,7 +448,7 @@ void Server::AcceptConnections()
             // later full/stale flush (or CloseAllSockets) would close fds the VC
             // already owns, potentially killing a reused fd number.
             std::vector<SocketFd> fds = peer->TakeSockets();
-            VirtualChannelSp vc = VirtualChannelFactory::create(fds);
+            VirtualChannelSp vc = VirtualChannelFactory::create(fds, cipher);
 
             // Match client-side reorder timeout for WAN links.
             ((TcpVirtualChannel *)vc.get())->setReorderTimeout(std::chrono::milliseconds(8000));

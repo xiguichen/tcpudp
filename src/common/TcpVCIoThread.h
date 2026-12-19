@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Crypto.h"
 #include "Socket.h"
 #include "StopableThread.h"
 #include "TcpConnection.h"
@@ -26,7 +27,8 @@ class TcpVCIoThread : public StopableThread
                   std::function<void(uint64_t)> resendRequestCallback,
                   std::function<void(const std::vector<uint64_t> &)> missingNotifyCallback,
                   std::function<void(TcpConnectionSp)> disconnectCallback,
-                  CanAcceptCallback canAcceptCallback = {});
+                  CanAcceptCallback canAcceptCallback = {},
+                  std::shared_ptr<PacketCipher> cipher = nullptr);
 
     virtual ~TcpVCIoThread();
 
@@ -86,4 +88,5 @@ class TcpVCIoThread : public StopableThread
     std::function<void(const std::vector<uint64_t> &)> missingNotifyCallback;
     std::function<void(TcpConnectionSp)> disconnectCallback;
     CanAcceptCallback canAcceptCallback;
+    std::shared_ptr<PacketCipher> cipher;
 };

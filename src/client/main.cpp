@@ -31,6 +31,7 @@ void printUsage(const char *programName)
     std::cout << "  --peer-port=PORT        Server TCP port (default: from config.json)" << std::endl;
     std::cout << "  --local-udp-port=PORT   Local UDP bind port (default: from config.json)" << std::endl;
     std::cout << "  --client-id=ID          Client ID (default: from config.json)" << std::endl;
+    std::cout << "  --encryption-key=KEY    Shared one-time encryption key (default: from config.json)" << std::endl;
     std::cout << "  --help                  Display this help message" << std::endl;
 }
 
@@ -71,6 +72,11 @@ int main(int argc, char *argv[])
         {
             uint32_t id = static_cast<uint32_t>(std::stoul(arg.substr(12)));
             ClientConfiguration::getInstance()->setClientId(id);
+        }
+        else if (arg.find("--encryption-key=") == 0)
+        {
+            std::string key = arg.substr(17);
+            ClientConfiguration::getInstance()->setEncryptionKey(key);
         }
     }
 

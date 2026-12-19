@@ -12,6 +12,7 @@ class ServerConfiguration
 
     int portNumber = 7001;
     int udpTargetPort = 7001;
+    std::string encryptionKey;
 
   public:
     static ServerConfiguration *getInstance();
@@ -19,6 +20,8 @@ class ServerConfiguration
     void setPortNumber(int port);
     int getUdpTargetPort() const;
     void setUdpTargetPort(int port);
+    const std::string &getEncryptionKey() const;
+    void setEncryptionKey(const std::string &key);
 };
 
 #endif // CONFIGURATION_H

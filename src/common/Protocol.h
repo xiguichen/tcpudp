@@ -25,6 +25,10 @@ typedef struct _MsgBind {
   int8_t slotIndex{-1}; // -1 = initial connection (server assigns), >= 0 = reconnect target slot
   uint32_t connectionId{0}; // Initial (slotIndex==-1): register this connection's ID
                             // Reconnect (slotIndex>=0): close the old connection with this ID
+  // Truncated HMAC-SHA256 over the preceding fields, keyed by the shared
+  // one-time encryption key. Appended on the wire only when encryption is
+  // enabled; keyless sessions keep the original base-only handshake.
+  uint8_t authTag[16]{};
 } MsgBind, *pMsgBind;
 
 typedef struct _MsgBindResponse {
@@ -109,11 +113,12 @@ public:
   }
 
   template <typename T>
-  static void AppendMsgBind(const MsgBind &bind, std::vector<T> &outputBuffer) {
+  static void AppendMsgBind(const MsgBind &bind, std::vector<T> &outputBuffer, bool includeAuthTag = true) {
+    const size_t bindSize = includeAuthTag ? sizeof(MsgBind) : offsetof(MsgBind, authTag);
     size_t currentSize = outputBuffer.size();
-    outputBuffer.resize(currentSize + sizeof(MsgBind));
+    outputBuffer.resize(currentSize + bindSize);
     std::copy(reinterpret_cast<const T *>(&bind),
-              reinterpret_cast<const T *>(&bind) + sizeof(MsgBind),
+              reinterpret_cast<const T *>(&bind) + bindSize,
               outputBuffer.data() + currentSize);
   }
 

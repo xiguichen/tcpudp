@@ -24,3 +24,11 @@ int ServerConfiguration::getUdpTargetPort() const {
 void ServerConfiguration::setUdpTargetPort(int port) {
     udpTargetPort = port;
 }
+
+const std::string& ServerConfiguration::getEncryptionKey() const {
+    return encryptionKey;
+}
+
+void ServerConfiguration::setEncryptionKey(const std::string &key) {
+    encryptionKey = key;
+}

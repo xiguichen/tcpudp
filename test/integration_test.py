@@ -453,6 +453,8 @@ def main():
                         help="Send packets as fast as possible (no inter-packet delay, for pressure testing)")
     parser.add_argument("--pace-ms", type=float, default=2.0,
                         help="Inter-packet delay in ms (default: 2.0; increase for high-RTT links)")
+    parser.add_argument("--encryption-key", default="",
+                        help="Shared client/server encryption key (default: encryption disabled)")
     args = parser.parse_args()
 
     build_dir = os.path.abspath(args.build_dir)
@@ -473,11 +475,14 @@ def main():
 
         # ---- Start C++ server (local mode) ----
         if args.mode == "local":
+            server_cmd = [server_bin,
+                          f"--port={args.server_port}",
+                          f"--udp-target-port={args.echo_port}",
+                          "--log-level=INFO"]
+            if args.encryption_key:
+                server_cmd.append(f"--encryption-key={args.encryption_key}")
             server_proc = subprocess.Popen(
-                [server_bin,
-                 f"--port={args.server_port}",
-                 f"--udp-target-port={args.echo_port}",
-                 "--log-level=INFO"],
+                server_cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -485,13 +490,16 @@ def main():
             time.sleep(0.5)
 
         # ---- Start C++ client ----
+        client_cmd = [client_bin,
+                      f"--peer-address={args.server_addr}",
+                      f"--peer-port={args.server_port}",
+                      f"--local-udp-port={args.client_port}",
+                      f"--client-id={args.client_id}",
+                      "--log-level=INFO"]
+        if args.encryption_key:
+            client_cmd.append(f"--encryption-key={args.encryption_key}")
         client_proc = subprocess.Popen(
-            [client_bin,
-             f"--peer-address={args.server_addr}",
-             f"--peer-port={args.server_port}",
-             f"--local-udp-port={args.client_port}",
-             f"--client-id={args.client_id}",
-             "--log-level=INFO"],
+            client_cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )

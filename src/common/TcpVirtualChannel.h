@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BlockingQueue.h"
+#include "Crypto.h"
 #include "NetworkScore.h"
 #include "ReorderBuffer.h"
 #include "Socket.h"
@@ -48,7 +49,7 @@ class TcpVirtualChannel : public VirtualChannel, public std::enable_shared_from_
 {
 
   public:
-    TcpVirtualChannel(std::vector<SocketFd> fds);
+    TcpVirtualChannel(std::vector<SocketFd> fds, std::shared_ptr<PacketCipher> cipher = nullptr);
     virtual ~TcpVirtualChannel()
     {
         this->close();
@@ -121,6 +122,7 @@ class TcpVirtualChannel : public VirtualChannel, public std::enable_shared_from_
 
     void sendMissingNotifications();
 
+    std::shared_ptr<PacketCipher> cipher;
     std::shared_ptr<TcpVCIoThread> ioThread;
     std::shared_ptr<TcpVCSendThread> sendThread;
     // Protects replacement of the worker pointers. close() resets them only after
