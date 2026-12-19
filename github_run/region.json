@@ -1,11 +1,11 @@
 {
-  "ip": "172.200.23.70",
-  "city": "Boydton",
-  "region": "Virginia",
+  "ip": "52.161.74.203",
+  "city": "Cheyenne",
+  "region": "Wyoming",
   "country": "US",
-  "loc": "36.6676,-78.3875",
+  "loc": "41.1400,-104.8203",
   "org": "AS8075 Microsoft Corporation",
-  "postal": "23917",
-  "timezone": "America/New_York",
+  "postal": "82001",
+  "timezone": "America/Denver",
   "readme": "https://ipinfo.io/missingauth"
 }
