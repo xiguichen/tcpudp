@@ -1,3 +1,11 @@
+#ifdef _WIN32
+// Must be defined before any CRT header is included (<random> pulls in
+// <cstdlib>) so rand_s is declared on MSVC.
+#ifndef _CRT_RAND_S
+#define _CRT_RAND_S
+#endif
+#endif
+
 #include "Crypto.h"
 
 #include <algorithm>
@@ -5,7 +13,6 @@
 #include <random>
 
 #ifdef _WIN32
-#define _CRT_RAND_S
 #include <stdlib.h>
 #elif defined(__linux__)
 #include <errno.h>
