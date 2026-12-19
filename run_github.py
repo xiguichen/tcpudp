@@ -38,7 +38,7 @@ CLOUDFLARE_SH = SCRIPT_DIR / "github_run" / "cloudflare.sh"
 CLOUDFLARE_BAT = SCRIPT_DIR / "github_run" / "cloudflare.bat"
 
 IS_WINDOWS = platform.system() == "Windows"
-GITHUB_UDP_PORT = 5003
+GITHUB_UDP_PORT = 5002
 CLIENT_NAME = "udp_client.exe" if IS_WINDOWS else "udp_client"
 HOSTS_FILE = (
     Path(os.environ.get("SystemRoot", r"C:\Windows"))
