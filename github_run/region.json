@@ -1,11 +1,12 @@
 {
-  "ip": "52.161.74.203",
-  "city": "Cheyenne",
-  "region": "Wyoming",
+  "ip": "3.42.157.141",
+  "hostname": "ec2-3-42-157-141.us-west-2.compute.amazonaws.com",
+  "city": "Boardman",
+  "region": "Oregon",
   "country": "US",
-  "loc": "41.1400,-104.8203",
-  "org": "AS8075 Microsoft Corporation",
-  "postal": "82001",
-  "timezone": "America/Denver",
+  "loc": "45.8399,-119.7006",
+  "org": "AS16509 Amazon.com, Inc.",
+  "postal": "97818",
+  "timezone": "America/Los_Angeles",
   "readme": "https://ipinfo.io/missingauth"
 }
