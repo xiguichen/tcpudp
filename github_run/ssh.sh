@@ -1,1 +1,1 @@
-cloudflared access tcp --url tcp://localhost:2222 --hostname session-taste-recommends-gathered.trycloudflare.com
+cloudflared access tcp --url tcp://localhost:2222 --hostname fresh-factor-hunt-michel.trycloudflare.com
