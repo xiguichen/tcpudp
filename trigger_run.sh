@@ -176,10 +176,20 @@ while [ $ATTEMPT -lt $MAX_RETRIES ]; do
     TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     TRIGGER_FILE="trigger/$(date +%s)"
 
+    # One-time password shared by the server and client for this run.
+    if command -v python3 >/dev/null 2>&1; then
+        ENCRYPTION_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+    elif command -v openssl >/dev/null 2>&1; then
+        ENCRYPTION_KEY=$(openssl rand -hex 32)
+    else
+        ENCRYPTION_KEY=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    fi
+
     mkdir -p trigger
     find_ssh_key || true
     {
         echo "trigger $TIMESTAMP"
+        printf 'encryption-key=%s\n' "$ENCRYPTION_KEY"
         if [ -n "$SSH_PUBLIC_KEY_FILE" ] && [ -f "$SSH_PUBLIC_KEY_FILE" ]; then
             printf 'ssh-public-key=%s\n' "$(head -n 1 "$SSH_PUBLIC_KEY_FILE")"
         else

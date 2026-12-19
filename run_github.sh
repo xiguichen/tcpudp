@@ -46,6 +46,26 @@ fi
 echo "=== Pulling latest tunnel info ==="
 git pull origin run
 
+# ---- Read one-time encryption key from newest trigger file ----
+ENCRYPTION_KEY=""
+if [ -d "$SCRIPT_DIR/trigger" ]; then
+    while IFS= read -r trigger_name; do
+        [ -n "$trigger_name" ] || continue
+        key_line=$(grep -m1 '^encryption-key=' "$SCRIPT_DIR/trigger/$trigger_name" 2>/dev/null || true)
+        if [ -n "$key_line" ]; then
+            ENCRYPTION_KEY="${key_line#encryption-key=}"
+            break
+        fi
+    done < <(ls "$SCRIPT_DIR/trigger" 2>/dev/null | grep -E '^[0-9]+(_v2)?$' | sort -n -r || true)
+fi
+CLIENT_KEY_ARG=""
+if [ -n "$ENCRYPTION_KEY" ]; then
+    CLIENT_KEY_ARG="--encryption-key=$ENCRYPTION_KEY"
+    echo "End-to-end encryption enabled (one-time key loaded from trigger)"
+else
+    echo "WARNING: no encryption-key found in trigger files; running without encryption"
+fi
+
 # ---- Pin DNS to avoid unreachable China edge IP (221.228.32.13) ----
 TUNNEL_HOSTNAME=$(grep -o 'https://[^ ]*trycloudflare\.com' "$CLOUDFLARE_SCRIPT")
 TUNNEL_HOST=${TUNNEL_HOSTNAME#https://}
@@ -125,4 +145,8 @@ echo ""
 echo "=== Starting udp_client ==="
 echo "  (Press Ctrl+C to stop)"
 cd "$RUN_DIR"
-./udp_client
+if [ -n "$CLIENT_KEY_ARG" ]; then
+    ./udp_client "$CLIENT_KEY_ARG"
+else
+    ./udp_client
+fi

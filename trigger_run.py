@@ -36,6 +36,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -178,8 +179,12 @@ def create_and_push_trigger():
 
     os.makedirs("trigger", exist_ok=True)
     pubkey = read_ssh_pubkey()
+    # One-time password shared by the server and client for this run. The
+    # workflow and run_github.sh extract it from the newest trigger file.
+    encryption_key = secrets.token_hex(32)
     with open(trigger_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(f"trigger {timestamp}\n")
+        f.write(f"encryption-key={encryption_key}\n")
         if pubkey:
             f.write(f"ssh-public-key={pubkey}\n")
         else:
@@ -279,6 +284,30 @@ def extract_hostname():
     return m.group(0) if m else "unknown"
 
 
+def find_latest_encryption_key():
+    """Read the one-time encryption key from the newest numeric trigger file."""
+    trigger_dir = "trigger"
+    if not os.path.isdir(trigger_dir):
+        return None
+    entries = []
+    for name in os.listdir(trigger_dir):
+        if re.fullmatch(r"[0-9]+(_v2)?", name):
+            entries.append(name)
+    entries.sort(key=lambda name: int(name.split("_", 1)[0]), reverse=True)
+    for name in entries:
+        try:
+            with open(os.path.join(trigger_dir, name), encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("encryption-key="):
+                        key = line[len("encryption-key="):]
+                        if key:
+                            return key
+        except OSError:
+            continue
+    return None
+
+
 def display_results():
     if not os.path.isfile("github_run/cloudflare.sh"):
         print("ERROR: github_run/cloudflare.sh not found.")
@@ -306,6 +335,12 @@ def display_results():
     if os.path.isfile("github_run/ssh_info.json"):
         with open("github_run/ssh_info.json") as f:
             print(f"  SSH info: {f.read().strip()}")
+
+    encryption_key = find_latest_encryption_key()
+    if encryption_key:
+        print("  Encryption: enabled (one-time key from trigger file)")
+    else:
+        print("  Encryption: disabled (no encryption-key in trigger files)")
 
     return hostname
 

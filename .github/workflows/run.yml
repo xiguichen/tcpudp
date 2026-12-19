@@ -83,6 +83,26 @@ jobs:
           echo "Add to whitelist or blacklist in .github/workflows/run.yml"
         fi
 
+    - name: Load Encryption Key
+      if: env.SKIP != 'true'
+      run: |
+        ENCRYPTION_KEY=""
+        for f in $(ls trigger 2>/dev/null | grep -E '^[0-9]+(_v2)?$' | sort -n -r || true); do
+          line=$(grep -m1 '^encryption-key=' "trigger/$f" 2>/dev/null || true)
+          if [ -n "$line" ]; then
+            ENCRYPTION_KEY="${line#encryption-key=}"
+            break
+          fi
+        done
+        if [ -n "$ENCRYPTION_KEY" ]; then
+          echo "::add-mask::$ENCRYPTION_KEY"
+          echo "ENCRYPTION_KEY=$ENCRYPTION_KEY" >> "$GITHUB_ENV"
+          echo "Loaded one-time encryption key from newest trigger file"
+        else
+          echo "ENCRYPTION_KEY=" >> "$GITHUB_ENV"
+          echo "WARNING: no encryption-key found in trigger files; starting server without encryption"
+        fi
+
     - name: Install Cloudflared
       if: env.SKIP != 'true'
       run: |
@@ -181,7 +201,15 @@ jobs:
         # Start server first so the port is listening when cloudflared connects
         echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Starting server..."
         chmod +x tcpudp-ubuntu-latest/server
-        nohup tcpudp-ubuntu-latest/server > server.log 2>&1 &
+        SERVER_KEY_ARG=""
+        if [ -n "${ENCRYPTION_KEY:-}" ]; then
+          SERVER_KEY_ARG="--encryption-key=${ENCRYPTION_KEY}"
+        fi
+        if [ -n "$SERVER_KEY_ARG" ]; then
+          nohup tcpudp-ubuntu-latest/server "$SERVER_KEY_ARG" > server.log 2>&1 &
+        else
+          nohup tcpudp-ubuntu-latest/server > server.log 2>&1 &
+        fi
         SERVER_PID=$!
         echo "Server PID: $SERVER_PID"
         # Save PID so the foreground step can monitor it
@@ -454,7 +482,15 @@ jobs:
             true
           else
             echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Server not running. Restarting..."
-            nohup tcpudp-ubuntu-latest/server > server.log 2>&1 &
+            SERVER_KEY_ARG=""
+            if [ -n "${ENCRYPTION_KEY:-}" ]; then
+              SERVER_KEY_ARG="--encryption-key=${ENCRYPTION_KEY}"
+            fi
+            if [ -n "$SERVER_KEY_ARG" ]; then
+              nohup tcpudp-ubuntu-latest/server "$SERVER_KEY_ARG" > server.log 2>&1 &
+            else
+              nohup tcpudp-ubuntu-latest/server > server.log 2>&1 &
+            fi
             echo $! > /tmp/server_pid
             echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Server restarted (PID $!)"
           fi
