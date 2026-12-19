@@ -26,8 +26,8 @@ publish an Auto-update commit before the timeout, so a failed or hung run
 does not wedge the caller.
 
 After completion:
-    ./run_github.sh   # Linux/macOS
-    run_github.bat    # Windows
+    ./run_github.py         # Linux/macOS
+    python run_github.py    # Windows
 """
 
 import argparse
@@ -180,7 +180,7 @@ def create_and_push_trigger():
     os.makedirs("trigger", exist_ok=True)
     pubkey = read_ssh_pubkey()
     # One-time password shared by the server and client for this run. The
-    # workflow and run_github.sh extract it from the newest trigger file.
+    # workflow and run_github.py extract it from the newest trigger file.
     encryption_key = secrets.token_hex(32)
     with open(trigger_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(f"trigger {timestamp}\n")
@@ -686,8 +686,8 @@ def main():
     start_ssh_access_tunnel()
 
     print()
-    print("Next step:  ./run_github.sh" if not IS_WINDOWS
-          else r"Next step:  run_github.bat")
+    print("Next step:  ./run_github.py" if not IS_WINDOWS
+          else "Next step:  python run_github.py")
     return 0
 
 

@@ -22,7 +22,7 @@
 # does not wedge the caller.
 #
 # After completion:
-#   ./run_github.sh    # start the client in GitHub-run mode
+#   ./run_github.py    # start the client in GitHub-run mode
 #
 
 set -euo pipefail
@@ -370,7 +370,7 @@ if [ -f github_run/cloudflare.sh ]; then
     setup_ssh_access
 
     echo ""
-    echo "Next step:  ./run_github.sh"
+    echo "Next step:  ./run_github.py"
 else
     echo "ERROR: github_run/cloudflare.sh not found."
     echo "The run may still be in progress or may have failed."
