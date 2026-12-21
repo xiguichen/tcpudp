@@ -1,1 +1,1 @@
-cloudflared access tcp --url tcp://localhost:7001 --hostname stranger-architecture-api-itself.trycloudflare.com
+cloudflared access tcp --url tcp://localhost:7001 --hostname picked-knowing-conjunction-foods.trycloudflare.com
