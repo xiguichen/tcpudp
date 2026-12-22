@@ -453,8 +453,8 @@ def main():
                         help="Send packets as fast as possible (no inter-packet delay, for pressure testing)")
     parser.add_argument("--pace-ms", type=float, default=2.0,
                         help="Inter-packet delay in ms (default: 2.0; increase for high-RTT links)")
-    parser.add_argument("--encryption-key", default="",
-                        help="Shared client/server encryption key (default: encryption disabled)")
+    parser.add_argument("--encryption-key", default=os.environ.get("TCP_UDP_ENCRYPTION_KEY", ""),
+                        help="Shared client/server encryption key (default: TCP_UDP_ENCRYPTION_KEY env or disabled)")
     args = parser.parse_args()
 
     build_dir = os.path.abspath(args.build_dir)
@@ -463,6 +463,9 @@ def main():
     processes = []
     stop_echo = threading.Event()
     echo_thread = None
+    child_env = os.environ.copy()
+    if args.encryption_key:
+        child_env["TCP_UDP_ENCRYPTION_KEY"] = args.encryption_key
 
     try:
         # ---- Start echo server (local mode) ----
@@ -479,12 +482,11 @@ def main():
                           f"--port={args.server_port}",
                           f"--udp-target-port={args.echo_port}",
                           "--log-level=INFO"]
-            if args.encryption_key:
-                server_cmd.append(f"--encryption-key={args.encryption_key}")
             server_proc = subprocess.Popen(
                 server_cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=child_env,
             )
             processes.append(server_proc)
             time.sleep(0.5)
@@ -496,12 +498,11 @@ def main():
                       f"--local-udp-port={args.client_port}",
                       f"--client-id={args.client_id}",
                       "--log-level=INFO"]
-        if args.encryption_key:
-            client_cmd.append(f"--encryption-key={args.encryption_key}")
         client_proc = subprocess.Popen(
             client_cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=child_env,
         )
         processes.append(client_proc)
 

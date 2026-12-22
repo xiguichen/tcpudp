@@ -1,6 +1,7 @@
 #ifndef CONFIGURATION_H
 #define CONFIGURATION_H
 
+#include <optional>
 #include <string>
 
 class ServerConfiguration
@@ -12,7 +13,8 @@ class ServerConfiguration
 
     int portNumber = 7001;
     int udpTargetPort = 7001;
-    std::string encryptionKey;
+    std::optional<std::string> cliEncryptionKey;
+    mutable std::string envEncryptionKey;
 
   public:
     static ServerConfiguration *getInstance();

@@ -37,7 +37,7 @@ void printUsage(const char *programName)
     std::cout << "  --log-level=LEVEL       Set log level (DEBUG, INFO, WARNING, ERROR)" << std::endl;
     std::cout << "  --port=PORT             TCP listen port (default: 7001)" << std::endl;
     std::cout << "  --udp-target-port=PORT  UDP target port for outgoing data (default: same as --port)" << std::endl;
-    std::cout << "  --encryption-key=KEY    Shared one-time encryption key (default: encryption disabled)" << std::endl;
+    std::cout << "  --encryption-key=KEY    Shared one-time encryption key (default: TCP_UDP_ENCRYPTION_KEY env, empty disables encryption)" << std::endl;
     std::cout << "  --help                  Display this help message" << std::endl;
 }
 

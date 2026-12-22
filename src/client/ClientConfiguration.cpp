@@ -1,5 +1,6 @@
 #include "ClientConfiguration.h"
 #include "Log.h"
+#include <cstdlib>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -34,6 +35,11 @@ const std::string ClientConfiguration::getEncryptionKey() const
     if (cliEncryptionKey.has_value())
     {
         return cliEncryptionKey.value();
+    }
+
+    if (const char *envKey = std::getenv("TCP_UDP_ENCRYPTION_KEY"); envKey != nullptr && envKey[0] != '\0')
+    {
+        return envKey;
     }
 
     if (configJson.is_null())

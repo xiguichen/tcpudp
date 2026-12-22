@@ -1,4 +1,5 @@
 #include "ServerConfiguration.h"
+#include <cstdlib>
 
 ServerConfiguration* ServerConfiguration::instance = nullptr;
 
@@ -26,9 +27,19 @@ void ServerConfiguration::setUdpTargetPort(int port) {
 }
 
 const std::string& ServerConfiguration::getEncryptionKey() const {
-    return encryptionKey;
+    if (cliEncryptionKey.has_value()) {
+        return cliEncryptionKey.value();
+    }
+
+    if (const char *envKey = std::getenv("TCP_UDP_ENCRYPTION_KEY"); envKey != nullptr && envKey[0] != '\0') {
+        envEncryptionKey = envKey;
+        return envEncryptionKey;
+    }
+
+    static const std::string empty;
+    return empty;
 }
 
 void ServerConfiguration::setEncryptionKey(const std::string &key) {
-    encryptionKey = key;
+    cliEncryptionKey = key;
 }
