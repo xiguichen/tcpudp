@@ -3,8 +3,8 @@
 
 Saves the current run/config.json, switches to the cloudflared tunnel
 (127.0.0.1:7001), starts cloudflared access, and runs the client with the
-one-time encryption key from the newest trigger file. The previous config is
-restored on exit so vpn2 mode is unharmed.
+encryption key from TCP_UDP_ENCRYPTION_KEY or the newest trigger file. The
+previous config is restored on exit so vpn2 mode is unharmed.
 
 Usage:
     Linux/macOS:  ./run_github.py
@@ -421,14 +421,15 @@ def stop_process(proc):
 def run_client(key):
     client_path = RUN_DIR / CLIENT_NAME
     cmd = [str(client_path)]
+    env = os.environ.copy()
     if key:
-        cmd.append(f"--encryption-key={key}")
+        env["TCP_UDP_ENCRYPTION_KEY"] = key
 
     print()
     print("=== Starting udp_client ===")
     print("  (Press Ctrl+C to stop)")
     try:
-        result = subprocess.run(cmd, cwd=str(RUN_DIR), check=False)
+        result = subprocess.run(cmd, cwd=str(RUN_DIR), check=False, env=env)
     except KeyboardInterrupt:
         return 0
     except OSError as exc:
@@ -473,11 +474,13 @@ def main():
         return 1
     tunnel_host, tunnel_url = tunnel_info
 
-    encryption_key = find_latest_encryption_key()
+    env_key = os.environ.get("TCP_UDP_ENCRYPTION_KEY", "").strip()
+    encryption_key = env_key or find_latest_encryption_key()
     if encryption_key:
-        print("End-to-end encryption enabled (one-time key loaded from trigger)")
+        source = "environment" if env_key else "trigger file"
+        print(f"End-to-end encryption enabled (key loaded from {source})")
     else:
-        print("WARNING: no encryption-key found in trigger files; running without encryption")
+        print("WARNING: no TCP_UDP_ENCRYPTION_KEY or trigger-file key found; running without encryption")
 
     cloudflared_proc = None
     hosts_entry = None

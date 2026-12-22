@@ -36,7 +36,6 @@ import json
 import os
 import platform
 import re
-import secrets
 import shutil
 import subprocess
 import sys
@@ -67,6 +66,11 @@ POLL_INTERVAL = 10
 CANDIDATE_IPS    = ["162.159.38.209", "104.17.213.97"]
 PING_COUNT       = 5
 PING_TIMEOUT_SEC = 2
+
+ENCRYPTION_KEY_ENV = "TCP_UDP_ENCRYPTION_KEY"
+GENERATE_KEY_SCRIPT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "generate_encryption_key.py"
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -173,15 +177,30 @@ def read_ssh_pubkey():
     return None
 
 
+def generate_encryption_key():
+    """Return TCP_UDP_ENCRYPTION_KEY if set, else generate a fresh key."""
+    env_key = os.environ.get(ENCRYPTION_KEY_ENV, "").strip()
+    if env_key:
+        return env_key
+    try:
+        return subprocess.check_output(
+            [sys.executable, GENERATE_KEY_SCRIPT],
+            text=True,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        eprint(f"ERROR: failed to generate encryption key: {exc}")
+        sys.exit(1)
+
+
 def create_and_push_trigger():
     timestamp    = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     trigger_path = f"trigger/{int(time.time())}"
 
     os.makedirs("trigger", exist_ok=True)
     pubkey = read_ssh_pubkey()
-    # One-time password shared by the server and client for this run. The
-    # workflow and run_github.py extract it from the newest trigger file.
-    encryption_key = secrets.token_hex(32)
+    # Shared key for the server and client. The workflow and run_github.py
+    # extract it from the newest trigger file and pass it via the environment.
+    encryption_key = generate_encryption_key()
     with open(trigger_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(f"trigger {timestamp}\n")
         f.write(f"encryption-key={encryption_key}\n")
@@ -336,9 +355,9 @@ def display_results():
         with open("github_run/ssh_info.json") as f:
             print(f"  SSH info: {f.read().strip()}")
 
-    encryption_key = find_latest_encryption_key()
+    encryption_key = os.environ.get(ENCRYPTION_KEY_ENV, "").strip() or find_latest_encryption_key()
     if encryption_key:
-        print("  Encryption: enabled (one-time key from trigger file)")
+        print("  Encryption: enabled")
     else:
         print("  Encryption: disabled (no encryption-key in trigger files)")
 

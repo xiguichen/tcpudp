@@ -30,6 +30,7 @@ set -euo pipefail
 TIMEOUT=${TIMEOUT:-300}
 NO_WAIT=false
 CHECK_REGION=false
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -176,9 +177,14 @@ while [ $ATTEMPT -lt $MAX_RETRIES ]; do
     TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     TRIGGER_FILE="trigger/$(date +%s)"
 
-    # One-time password shared by the server and client for this run.
-    if command -v python3 >/dev/null 2>&1; then
-        ENCRYPTION_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+    # Shared key for the server and client. Use TCP_UDP_ENCRYPTION_KEY when it
+    # is already set, otherwise generate a fresh one with the key script.
+    if [ -n "${TCP_UDP_ENCRYPTION_KEY:-}" ]; then
+        ENCRYPTION_KEY="$TCP_UDP_ENCRYPTION_KEY"
+    elif command -v python3 >/dev/null 2>&1; then
+        ENCRYPTION_KEY=$(python3 "$SCRIPT_DIR/generate_encryption_key.py")
+    elif command -v python >/dev/null 2>&1; then
+        ENCRYPTION_KEY=$(python "$SCRIPT_DIR/generate_encryption_key.py")
     elif command -v openssl >/dev/null 2>&1; then
         ENCRYPTION_KEY=$(openssl rand -hex 32)
     else
