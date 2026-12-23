@@ -1,1 +1,1 @@
-cloudflared access tcp --url tcp://localhost:2222 --hostname aspects-mental-motivated-seeker.trycloudflare.com
+cloudflared access tcp --url tcp://localhost:2222 --hostname quoted-atomic-controlling-chapel.trycloudflare.com

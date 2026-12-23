@@ -1,11 +1,11 @@
 {
-  "ip": "134.138.53.248",
-  "city": "Atlanta",
-  "region": "Georgia",
+  "ip": "52.225.100.238",
+  "city": "San Jose",
+  "region": "California",
   "country": "US",
-  "loc": "33.7490,-84.3880",
+  "loc": "37.3394,-121.8950",
   "org": "AS8075 Microsoft Corporation",
-  "postal": "30303",
-  "timezone": "America/New_York",
+  "postal": "95110",
+  "timezone": "America/Los_Angeles",
   "readme": "https://ipinfo.io/missingauth"
 }
